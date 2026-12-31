@@ -1,28 +1,31 @@
 # AI World Spectator
 
-A single-player fantasy game where you don't play — you **watch**. An AI character
-autonomously explores a small meadow, fights wolves and bandits, loots gear,
-rests when hurt, and levels up, while a spectator HUD narrates every decision.
+**[Play it in your browser](https://hexaloid.github.io/ai-world-spectator/)** - nothing to install.
 
-There is no player-controlled character and no multiplayer. The "AI" is a local,
-rule-based state machine (no network or LLM calls), so it runs fast, free, and
-offline.
+A single-player fantasy game where you don't play - you **watch**. Pick a job, and an AI
+character explores the world on its own: it fights, loots, rests when hurt, takes quests,
+groups up with other adventurers, clears a dungeon and levels up, while the screen explains
+every decision.
 
-Built with **Godot 4.7** (GDScript, 2D top-down).
+There is no player-controlled character and no multiplayer. The "AI" is a set of local rules
+(no network or LLM calls), so it runs fast and free.
+
+The game's rules are written in [Blood](https://github.com/anomalyco/blood) and compiled to
+WebAssembly. It began as a Godot 4.7 project, which is still here and still works.
 
 ## Screenshots
 
-![A boss fight: boss health bar, scaled numbers and the directed camera](docs/screenshots/boss.png)
+![A boss fight at the Sundered Crypt, with the Vault Gate below](docs/screenshots/browser-boss.jpg)
 
-![The character in Mirewater Swamp with the party frames, chat and activity log](docs/screenshots/world.png)
+![Fighting the Mire Tyrant in Mirewater Swamp](docs/screenshots/browser-world.jpg)
 
-![The character select screen with seven jobs](docs/screenshots/select.png)
+![A party of five in the Hollowed Vault](docs/screenshots/browser-vault.jpg)
 
-![A White Mage run: job resource bar, ability bar and healing log lines](docs/screenshots/jobs.png)
+![Choosing one of seven jobs](docs/screenshots/browser-select.jpg)
 
 | Character sheet (`C`) | Codex (`B`) |
 |---|---|
-| ![Character sheet](docs/screenshots/sheet.png) | ![Codex bestiary](docs/screenshots/codex.png) |
+| ![Character sheet](docs/screenshots/browser-sheet.jpg) | ![Codex bestiary](docs/screenshots/browser-codex.jpg) |
 
 ## What you'll see
 
@@ -59,7 +62,7 @@ Built with **Godot 4.7** (GDScript, 2D top-down).
 - **A spectator HUD**
   - HP bar, XP bar, level, six equipment slots with rarity-colored icons and hover tooltips, and a gold counter
   - An activity log explaining what the AI is doing and why
-  - A floating label above the character showing its current action
+  - What the character is doing right now
   - Floating damage and heal numbers
   - A health bar over whichever enemy is currently being fought
   - A character sheet (stats, gear, quest, kills/deaths/damage/gold statistics)
@@ -71,23 +74,17 @@ Built with **Godot 4.7** (GDScript, 2D top-down).
 
 ## Running it
 
-1. Install [Godot 4.7](https://godotengine.org/download) (the .NET edition was
-   used for development; the game itself is pure GDScript).
-2. Clone this repository:
-   ```bash
-   git clone https://github.com/HexaLoid/ai-world-spectator.git
-   ```
-3. Open Godot, choose **Import**, and select the `project.godot` file.
-4. Press **F5** (Play). The main scene is `scenes/Main.tscn`.
+**Online:** open https://hexaloid.github.io/ai-world-spectator/. Your hero is saved in your
+browser every few seconds, so you can close the page and continue later. The game pauses while
+its tab is hidden.
 
-The first time the project opens, Godot imports the art assets, which takes a few
-seconds. If sprites or icons look missing on first launch, close and reopen the
-project once so the import finishes.
+**On your computer:** clone the repository, then
 
-### In the browser
+```bash
+python3 -m http.server 8000 --directory web/site
+```
 
-The same game also runs as a web page, with its rules written in Blood and compiled to
-WebAssembly. See [web/README.md](web/README.md).
+and open http://localhost:8000. To change the game, see [web/README.md](web/README.md).
 
 ## Controls
 
@@ -95,17 +92,35 @@ You can't control the character, but you can control how you watch:
 
 | Input | Action |
 |---|---|
-| Left-click + drag | Pan the camera (stops following the character) |
-| Mouse wheel | Zoom in / out |
+| Drag | Pan the camera (stops following the character) |
+| Mouse wheel or pinch | Zoom in / out |
 | **Recenter** button | Snap the camera back to following the character |
 | **Director** button | Toggle the auto-director camera (boss framing, travel pull-out). Dragging or scrolling takes over; Recenter hands it back |
 | **Pause / 1x / 2x / 4x** buttons | Change simulation speed |
 | **C** key / **Sheet (C)** button | Open or close the character sheet |
 | **B** key / **Codex (B)** button | Open or close the codex (bestiary, items, zones) |
 | **J** key / **Journal (J)** button | Open or close the journal (the run's milestones, newest first) |
-| **New Character** button | Return to the character select screen and start a new run |
+| **Sound** button | Turn sound on or off (browser version) |
+| **New Character** button | Return to the start screen, to continue or start a new run |
 
 ## Project layout
+
+```
+web/game/                   The game in Blood: rules, simulation, saving and their tests
+web/site/                   The web page: drawing, sound and input in JavaScript
+web/tools/                  Build script, table generator and balance simulator
+```
+
+The browser version takes its items, enemies, quests, abilities and zones from the Godot
+project's tables, so both versions share the same numbers.
+
+## The Godot version
+
+The original version, in GDScript. It does not save between launches.
+
+1. Install [Godot 4.7](https://godotengine.org/download).
+2. In Godot, choose **Import** and select this repository's `project.godot`.
+3. Press **F5**. If icons look missing on the first launch, reopen the project once.
 
 ```
 scenes/

@@ -22,6 +22,8 @@ button:focus-visible { outline: 2px solid #ffe28a; outline-offset: 1px; }
 }
 #select h1 { margin: auto 0 4px; font-size: 32px; font-weight: 600; color: #f2e6cc; }
 #select p { margin: 0 0 20px; color: #ccc2ad; }
+#continue { display: grid; gap: 2px; margin-bottom: 14px; padding: 12px 28px; background: #6d5228; border-color: #e6c25a; }
+#continue b { font-size: 17px; }
 #cards { display: grid; grid-template-columns: repeat(4, minmax(0, 250px)); gap: 12px; }
 #cards button { min-height: 150px; padding: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; background: #57411f; }
 #cards button:hover { background: #6d5228; }

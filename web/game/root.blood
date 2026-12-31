@@ -88,6 +88,7 @@ fn World.panel(mut w: World, which: u32, a: u32, b: u32) {
         0 => w.sheet(),
         1 => w.journal_text(),
         2 => w.codex_list(a.to_u64()),
+        4 => w.save(),
         _ => w.codex_entry(a.to_u64(), b.to_u64()),
     }
     w.out.clear()
@@ -98,6 +99,16 @@ fn World.panel(mut w: World, which: u32, a: u32, b: u32) {
 @export("aw_new")
 pub fn aw_new(seed: u32, job: u32, mood: u32) -> u64 {
     std.hot.try_box_new(World.new(seed.to_u64(), job.to_u64(), mood.to_u64())).unwrap_or(0)
+}
+
+/// Brings back a saved world and returns its handle, or 0 when the save can't be used.
+@export("aw_load")
+pub fn aw_load(text: [u8]) -> u64 {
+    let .Ok(save) = try std.text.from_utf8(text.to_vec()) else { return 0 }
+    match World.load(save) {
+        .Some(w) => std.hot.try_box_new(move w).unwrap_or(0),
+        .None => 0,
+    }
 }
 
 @export("aw_drop")
@@ -114,7 +125,7 @@ pub fn aw_frame(world: u64, steps: u32, dt: f64) -> u32 {
     (n ?? 0).to_u32()
 }
 
-/// Builds a panel's text: 0 sheet, 1 journal, 2 codex tab `a`, 3 codex entry `b` of tab `a`.
+/// Builds a panel's text: 0 sheet, 1 journal, 2 codex tab `a`, 3 codex entry `b` of tab `a`, 4 the saved game.
 @export("aw_panel")
 pub fn aw_panel(world: u64, which: u32, a: u32, b: u32) -> u32 {
     let n = std.hot.try_with_box_mut(world) { (mut w: World) -> u64 =>
@@ -143,6 +154,7 @@ pub fn root(run: u32) -> u32 {
         let _ = aw_panel(world, 0, 0, 0)
         let _ = aw_read(world, mut buffer)
         aw_drop(world)
+        let _ = aw_load(buffer)
     }
     1
 }
