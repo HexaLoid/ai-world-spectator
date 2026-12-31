@@ -11,18 +11,20 @@ pub const SWING_MS: f64 = 400.0
 pub const REACH: f64 = 28.0
 pub const NEVER: f64 = -1000000000.0
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum Who { Nobody, Hero, Ally(u64) }
 
-pub struct JobProgress { pub level: i64, pub xp: i64, pub gear: [u64; 6] }
+@derive(std.Json)
+pub struct JobProgress { pub level: i64, pub xp: i64, pub gear: Vec<u64> }
 
+@derive(std.Json)
 pub struct Hero {
     pub name: str
     pub mood: u64
     pub job: u64
     pub level: i64
     pub xp: i64
-    pub gear: [u64; 6]
+    pub gear: Vec<u64>
     pub gold: i64
     pub pos: V2
     pub vel: V2
@@ -73,6 +75,7 @@ pub struct Hero {
     pub gate_ready_at: f64
 }
 
+@derive(std.Json)
 pub struct Ally {
     pub pos: V2
     pub vel: V2
@@ -96,6 +99,7 @@ pub struct Ally {
     pub spoke_at: f64
 }
 
+@derive(std.Json)
 pub struct Enemy {
     pub uid: u64
     pub def: u64
@@ -124,10 +128,13 @@ pub struct Enemy {
     pub summoned: bool
 }
 
+@derive(std.Json)
 pub struct Drop { pub uid: u64, pub item: u64, pub gold: i64, pub pos: V2, pub expires: f64, pub gone: bool }
 
+@derive(std.Json)
 pub struct Entry { pub t: f64, pub kind: str, pub text: str }
 
+@derive(std.Json)
 pub struct DungeonRun { pub active: bool, pub time_s: f64, pub clear_in: f64, pub pulled: Vec<u64>, pub cleared: i64, pub failed: i64 }
 
 pub struct World {
@@ -162,10 +169,10 @@ pub fn World.new(seed: u64, job: u64, mood: u64) -> World {
     let trait_id = if mood < TRAITS.len() { mood } else { rng.below(TRAITS.len()) }
     let origin = V2.new(0.0, 0.0)
     let jobs: Vec<JobProgress> = []
-    for _ in 0..JOB_COUNT { jobs.push(JobProgress { level: 0, xp: 0, gear: NO_GEAR }) }
-    let stats = derive_stats(60, 4, 8, NO_GEAR, picked)
+    for _ in 0..JOB_COUNT { jobs.push(JobProgress { level: 0, xp: 0, gear: no_gear() }) }
+    let stats = derive_stats(60, 4, 8, no_gear(), picked)
     let hero = Hero {
-        name, mood: trait_id, job: picked, level: 1, xp: 0, gear: NO_GEAR, gold: 0
+        name, mood: trait_id, job: picked, level: 1, xp: 0, gear: no_gear(), gold: 0
         pos: origin, vel: origin, goal: origin, hp: 60, stats
         state: .Wander, act: IDLE, face: 2, t: 0.0, last_attack: 0.0, swing_until: 0.0
         dead: false, respawn_at: 0.0, regen: 0.0, resource: 0.0, ready_at: Vec.filled(ABILITIES.len(), 0.0)

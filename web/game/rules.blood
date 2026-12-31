@@ -11,7 +11,8 @@ pub const RARITY_NAMES: [str; 4] = ["Common", "Uncommon", "Rare", "Epic"]
 pub const EPIC: u64 = 3
 /// An empty equipment slot.
 pub const NO_ITEM: u64 = 9999
-pub const NO_GEAR: [u64; 6] = [9999, 9999, 9999, 9999, 9999, 9999]
+/// Six empty slots.
+pub fn no_gear() -> Vec<u64> { Vec.filled(SLOTS, NO_ITEM) }
 pub const JOB_COUNT: u64 = 7
 pub const VAULT: u64 = 5
 pub const TRAVEL_ZONES: u64 = 5
@@ -20,7 +21,7 @@ pub const CRYPT: u64 = 2
 @derive(Copy)
 pub struct Spot { pub x: f64, pub y: f64, pub zone: u64 }
 
-@derive(Copy)
+@derive(Copy, std.Json)
 pub struct V2 { pub x: f64, pub y: f64 }
 
 pub fn V2.new(x: f64, y: f64) -> V2 { V2 { x, y } }
@@ -45,7 +46,7 @@ pub fn min_i(a: i64, b: i64) -> i64 { if a < b { a } else { b } }
 
 // Decisions
 
-@derive(Copy, Eq)
+@derive(Copy, Eq, std.Json)
 pub enum State { Wander, Chase, Combat, Flee, Loot, Rest, Travel, Quest, JobChange, DungeonEnter, DungeonAdvance }
 
 pub fn State.label(s: State) -> str {
@@ -198,11 +199,11 @@ pub fn describe_stats(i: u64) -> str {
     std.text.join(parts, ", ")
 }
 
-@derive(Copy)
+@derive(Copy, std.Json)
 pub struct Stats { pub max_hp: i64, pub damage_min: i64, pub damage_max: i64, pub crit: f64, pub armor: i64, pub primary: f64 }
 
 /// Stats after gear and job bonuses, from the hero's own HP and damage range.
-pub fn derive_stats(hp: i64, damage_min: i64, damage_max: i64, gear: [u64; 6], job: u64) -> Stats {
+pub fn derive_stats(hp: i64, damage_min: i64, damage_max: i64, gear: Vec<u64>, job: u64) -> Stats {
     let damage = 0.0
     let armor = 0.0
     let max_hp = 0.0
@@ -302,8 +303,8 @@ pub fn catch_up_level(levels: [i64; 7]) -> i64 {
     max_i(1, best - 2)
 }
 
-pub fn inherit_gear(gear: [u64; 6], level: i64) -> [u64; 6] {
-    let kept = NO_GEAR
+pub fn inherit_gear(gear: Vec<u64>, level: i64) -> Vec<u64> {
+    let kept = no_gear()
     for s in 0..SLOTS {
         if gear[s] < ITEMS.len() && level >= ITEMS[gear[s]].level_req { kept[s] = gear[s] }
     }

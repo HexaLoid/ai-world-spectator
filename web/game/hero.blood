@@ -703,7 +703,7 @@ priv fn World.visit_crystal(mut w: World) {
 pub fn World.change_job(mut w: World, job: u64) {
     let old = w.hero.job
     let levels = w.job_levels()
-    w.hero.jobs[old] = JobProgress { level: w.hero.level, xp: w.hero.xp, gear: w.hero.gear }
+    w.hero.jobs[old] = JobProgress { level: w.hero.level, xp: w.hero.xp, gear: w.hero.gear.clone() }
     if w.hero.jobs[job].level == 0 {
         let start = catch_up_level(levels)
         w.hero.jobs[job] = JobProgress { level: start, xp: starting_xp(start), gear: inherit_gear(w.hero.gear, start) }
@@ -711,7 +711,7 @@ pub fn World.change_job(mut w: World, job: u64) {
     w.hero.job = job
     w.hero.level = w.hero.jobs[job].level
     w.hero.xp = w.hero.jobs[job].xp
-    w.hero.gear = w.hero.jobs[job].gear
+    w.hero.gear = w.hero.jobs[job].gear.clone()
     w.refresh_stats()
     w.hero.hp = w.hero.stats.max_hp
     w.hero.resource = 0.0

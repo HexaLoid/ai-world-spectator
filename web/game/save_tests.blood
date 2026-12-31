@@ -1,0 +1,57 @@
+/// A saved game must go on exactly as if it had never stopped, and a bad save must never get in.
+namespace aw.save_tests
+
+fn play(mut w: aw.World, seconds: u64) {
+    for _ in 0..(seconds * 60) { w.step(0.0166667) }
+}
+
+test "a restored world goes on exactly like the original" {
+    for seed in 0..4u64 {
+        let w = aw.World.new(seed, seed, seed)
+        play(mut w, 90 + 400 * seed)
+        let let_go = w.save()
+        let .Some(back) = aw.World.load(let_go) else {
+            assert false
+            return
+        }
+        assert back.save() == let_go
+        play(mut w, 240)
+        play(mut back, 240)
+        assert back.save() == w.save()
+    }
+}
+
+test "a save in the middle of the vault keeps the run" {
+    let w = aw.World.new(5, 0, 0)
+    w.gain_xp(aw.starting_xp(9))
+    w.start_run()
+    play(mut w, 5)
+    assert w.run.active
+    let .Some(back) = aw.World.load(w.save()) else {
+        assert false
+        return
+    }
+    assert back.run.active && back.hero.party.len() == 4 && back.enemies.len() == w.enemies.len()
+    play(mut back, 900)
+    assert !back.run.active && back.run.cleared + back.run.failed == 1 && back.hero.party.len() == 2
+}
+
+fn refused(text: str) -> bool { aw.World.load(text) is .None }
+
+test "damaged or foreign saves are refused" {
+    let w = aw.World.new(2, 1, 0)
+    play(mut w, 60)
+    let good = w.save()
+    assert !refused(good)
+    assert refused("") && refused("{}") && refused("null") && refused("not a save")
+    let bytes = std.text.into_bytes(good.clone()).view_of().to_vec()
+    for cut in 1..20u64 {
+        let short = std.text.from_utf8(bytes[0..(bytes.len() * cut / 20)].to_vec()) ?? ""
+        assert refused(short)
+    }
+    assert refused(good.replace("\"version\":1,", "\"version\":2,"))
+    assert refused(good.replace("rusty_sword", "rusty_spoon"))
+    assert refused(good.replace("\"job\":1,", "\"job\":70,"))
+    assert refused(good.replace("\"party\":[0", "\"party\":[60"))
+    assert refused(good.replace("\"def\":0,", "\"def\":900,"))
+}

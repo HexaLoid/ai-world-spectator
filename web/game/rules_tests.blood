@@ -9,8 +9,8 @@ fn job(id: str) -> u64 {
     99
 }
 fn at(hp: f64, aggro: bool, reach: bool) -> aw.Situation { aw.Situation { hp, in_aggro: aggro, in_reach: reach } }
-fn gear(a: str, b: str) -> [u64; 6] {
-    let g = aw.NO_GEAR
+fn gear(a: str, b: str) -> Vec<u64> {
+    let g = aw.no_gear()
     for id in [a.clone(), b.clone()] {
         let i = aw.item_index(id)
         if i < aw.ITEMS.len() { g[aw.ITEMS[i].slot] = i }
@@ -79,7 +79,7 @@ test "leveling" {
 test "derived stats" {
     let warrior = job("warrior")
     let mage = job("mage")
-    let bare = aw.derive_stats(60, 4, 8, aw.NO_GEAR, warrior)
+    let bare = aw.derive_stats(60, 4, 8, aw.no_gear(), warrior)
     assert bare.max_hp == 60 && bare.damage_min == 4 && bare.damage_max == 8 && bare.armor == 0
     let geared = aw.derive_stats(60, 4, 8, gear("steel_sword", "iron_helm"), warrior)
     assert geared.damage_min == 15 && geared.damage_max == 19
@@ -87,8 +87,8 @@ test "derived stats" {
     assert aw.derive_stats(60, 4, 8, gear("steel_sword", ""), mage).damage_min == 15
     assert aw.derive_stats(60, 4, 8, gear("arcane_staff", ""), mage).damage_min == 13
     assert near(aw.derive_stats(60, 4, 8, gear("lucky_charm", "ring_of_fortune"), warrior).crit, 0.17)
-    assert near(aw.derive_stats(60, 4, 8, aw.NO_GEAR, job("thief")).crit, 0.10)
-    let plain = aw.derive_stats(60, 4, 8, aw.NO_GEAR, mage)
+    assert near(aw.derive_stats(60, 4, 8, aw.no_gear(), job("thief")).crit, 0.10)
+    let plain = aw.derive_stats(60, 4, 8, aw.no_gear(), mage)
     assert plain.max_hp == 85 && plain.armor == 5
     assert aw.mitigate(10, 0) == 10 && aw.mitigate(10, 25) == 5
     assert aw.mitigate(1, 100) == 1 && aw.mitigate(0, 50) == 0

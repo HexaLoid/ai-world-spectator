@@ -1,0 +1,149 @@
+/// Saving a world as text and bringing it back. A save that is damaged or was made with different
+/// game tables is refused; nothing in it is trusted until `intact` has checked it.
+namespace aw
+
+pub const SAVE_VERSION: u64 = 1
+
+/// Everything that outlives a page. The id lists name what the indexes in the save refer to, so a
+/// later version with other tables can still make sense of it.
+@derive(std.Json)
+struct Save {
+    pub version: u64
+    pub items: str
+    pub enemies: str
+    pub abilities: str
+    pub quests: str
+    pub jobs: str
+    pub zones: str
+    pub traits: str
+    pub spawns: u64
+    pub rng: u64
+    pub now: f64
+    pub hero: Hero
+    pub allies: Vec<Ally>
+    pub enemies_alive: Vec<Enemy>
+    pub drops: Vec<Drop>
+    pub spawn_at: Vec<f64>
+    pub last_uid: u64
+    pub journal: Vec<Entry>
+    pub met: Vec<bool>
+    pub found: Vec<bool>
+    pub visited: Vec<bool>
+    pub chat_at: f64
+    pub ambient_at: f64
+    pub story_at: f64
+    pub hush_death_until: f64
+    pub run: DungeonRun
+}
+
+pub fn World.save(w: World) -> str {
+    let items: Vec<str> = []
+    for i in 0..ITEMS.len() { items.push(ITEMS[i].id.clone()) }
+    let enemies: Vec<str> = []
+    for i in 0..ENEMIES.len() { enemies.push(ENEMIES[i].id.clone()) }
+    let abilities: Vec<str> = []
+    for i in 0..ABILITIES.len() { abilities.push(ABILITIES[i].id.clone()) }
+    let quests: Vec<str> = []
+    for i in 0..QUESTS.len() { quests.push(QUESTS[i].id.clone()) }
+    let jobs: Vec<str> = []
+    for i in 0..JOBS.len() { jobs.push(JOBS[i].id.clone()) }
+    let zones: Vec<str> = []
+    for i in 0..ZONES.len() { zones.push(ZONES[i].id.clone()) }
+    let traits: Vec<str> = []
+    for i in 0..TRAITS.len() { traits.push(TRAITS[i].id.clone()) }
+    std.json.encode(Save {
+        version: SAVE_VERSION
+        items: std.text.join(items, " "), enemies: std.text.join(enemies, " "), abilities: std.text.join(abilities, " ")
+        quests: std.text.join(quests, " "), jobs: std.text.join(jobs, " "), zones: std.text.join(zones, " ")
+        traits: std.text.join(traits, " "), spawns: SPAWNS.len()
+        rng: w.rng.state, now: w.now, hero: w.hero.clone(), allies: w.allies.clone(), enemies_alive: w.enemies.clone()
+        drops: w.drops.clone(), spawn_at: w.spawn_at.clone(), last_uid: w.last_uid, journal: w.journal.clone()
+        met: w.met.clone(), found: w.found.clone(), visited: w.visited.clone(), chat_at: w.chat_at
+        ambient_at: w.ambient_at, story_at: w.story_at, hush_death_until: w.hush_death_until, run: w.run.clone()
+    })
+}
+
+/// The saved world, ready to go on exactly where it stopped, or none when the save can't be used.
+pub fn World.load(text: str) -> Option<World> {
+    let .Ok(s) = try std.json.decode<Save>(text) else { return .None }
+    let w = World.new(0, 0, 0)
+    // The id lists of a save made now show which tables this game has.
+    let .Ok(here) = try std.json.decode<Save>(w.save()) else { return .None }
+    if s.version != SAVE_VERSION || s.items != here.items || s.enemies != here.enemies || s.abilities != here.abilities
+        || s.quests != here.quests || s.jobs != here.jobs || s.zones != here.zones || s.traits != here.traits
+        || s.spawns != here.spawns { return .None }
+    if !intact(s) { return .None }
+    w.rng.state = s.rng
+    w.now = s.now
+    w.hero = s.hero.clone()
+    w.allies = s.allies.clone()
+    w.enemies = s.enemies_alive.clone()
+    w.drops = s.drops.clone()
+    w.spawn_at = s.spawn_at.clone()
+    w.last_uid = s.last_uid
+    w.journal = s.journal.clone()
+    w.met = s.met.clone()
+    w.found = s.found.clone()
+    w.visited = s.visited.clone()
+    w.chat_at = s.chat_at
+    w.ambient_at = s.ambient_at
+    w.story_at = s.story_at
+    w.hush_death_until = s.hush_death_until
+    w.run = s.run.clone()
+    w.events.clear()
+    w.refresh_stats()
+    w.gear_changed()
+    let zone = ZONES[w.hero.zone].name.clone()
+    w.log("Welcome back - ${w.hero.name} is in $zone")
+    .Some(w)
+}
+
+fn gear_fits(gear: Vec<u64>) -> bool {
+    if gear.len() != SLOTS { return false }
+    for s in 0..SLOTS {
+        if gear[s] != NO_ITEM && (gear[s] >= ITEMS.len() || ITEMS[gear[s]].slot != s) { return false }
+    }
+    true
+}
+
+fn below(index: Option<u64>, count: u64) -> bool {
+    match index {
+        .Some(i) => i < count,
+        .None => true,
+    }
+}
+
+fn who_fits(who: Who) -> bool {
+    match who {
+        .Ally(i) => i < ALLIES.len(),
+        _ => true,
+    }
+}
+
+/// Whether every list has its full length and every index points at something.
+fn intact(s: Save) -> bool {
+    if s.allies.len() != ALLIES.len() || s.spawn_at.len() != SPAWNS.len() || s.met.len() != ENEMIES.len() { return false }
+    if s.found.len() != ITEMS.len() || s.visited.len() != ZONES.len() { return false }
+    if s.hero.job >= JOB_COUNT || s.hero.mood >= TRAITS.len() || s.hero.zone >= ZONES.len() { return false }
+    if s.hero.level < 1 || s.hero.level > MAX_LEVEL || s.hero.xp < 0 { return false }
+    if s.hero.ready_at.len() != ABILITIES.len() || s.hero.done.len() != QUESTS.len() || s.hero.kills.len() != ENEMIES.len() { return false }
+    if s.hero.jobs.len() != JOB_COUNT || s.hero.mastered.len() != JOB_COUNT || s.hero.toured.len() != ZONES.len() { return false }
+    if !below(s.hero.quest, QUESTS.len()) || !below(s.hero.heading, ZONES.len()) || s.hero.last_offered >= QUESTS.len() { return false }
+    if !gear_fits(s.hero.gear) { return false }
+    for j in s.hero.jobs {
+        if !gear_fits(j.gear) || j.level < 0 || j.level > MAX_LEVEL { return false }
+    }
+    for i in s.hero.party {
+        if i >= ALLIES.len() { return false }
+    }
+    for i in s.run.pulled {
+        if i >= ALLIES.len() { return false }
+    }
+    for e in s.enemies_alive {
+        if e.def >= ENEMIES.len() || !below(e.home, SPAWNS.len()) || !who_fits(e.hit_by) || !who_fits(e.bleed_by) { return false }
+    }
+    for d in s.drops {
+        if d.gold <= 0 && d.item >= ITEMS.len() { return false }
+    }
+    true
+}
