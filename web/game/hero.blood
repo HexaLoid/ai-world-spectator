@@ -1,0 +1,728 @@
+/// The spectated hero: what it does each step, its abilities, gear, quests, jobs and deaths.
+namespace aw
+
+pub const HERO_SPEED: f64 = 80.0
+pub const HERO_AGGRO: f64 = 160.0
+pub const PICKUP_RANGE: f64 = 20.0
+pub const NEAR_SPOT: f64 = 30.0
+pub const PARTY_MAX: u64 = 2
+pub const DUNGEON_MIN_LEVEL: i64 = 8
+
+pub fn World.hero_step(mut w: World, dt: f64) {
+    if w.hero.dead {
+        if w.now >= w.hero.respawn_at { w.hero_respawn() }
+        return
+    }
+    w.hero.t += dt * 1000.0
+    if w.hero.low_hp_said && w.hero.hp * 10 > w.hero.stats.max_hp * 6 { w.hero.low_hp_said = false }
+    let foe = w.nearest_enemy(w.hero.pos, false)
+    let item = w.wanted_drop()
+    let mood = w.hero.mood
+    let busy = w.run.active
+    let s = Situation {
+        hp: w.hero.hp.to_f64() / w.hero.stats.max_hp.to_f64()
+        flee_hp: TRAITS[mood].flee_hp
+        // In the dungeon the hero recovers before pulling the next room.
+        rest_hp: if busy { std.f64.max(TRAITS[mood].rest_hp, 0.6) } else { TRAITS[mood].rest_hp }
+        quest: w.board_here() is .Some(_) && w.quest_business()
+        job_change: w.hero.wants_job && w.hero.zone == JOB_CRYSTAL.zone && !busy
+        gate: w.gate_open()
+        in_dungeon: busy
+        travel: !busy && w.should_travel()
+    }
+    let foe_name = "an enemy"
+    if foe is .Some(i) {
+        let d = w.enemies[i].pos.dist(w.hero.pos)
+        s.in_reach = d <= REACH
+        s.in_aggro = d <= HERO_AGGRO
+        foe_name = ENEMIES[w.enemies[i].def].name.clone()
+    }
+    if item is .Some(i) { s.item = w.drops[i].pos.dist(w.hero.pos) <= HERO_AGGRO * TRAITS[mood].item_range_mult }
+    let next = decide(s)
+    if next != w.hero.state {
+        w.hero.state = next
+        let zone = w.destination()
+        w.log(reason(next, s.hp, foe_name, ZONES[zone].name))
+    }
+    w.hero_act(dt, foe, item)
+    if !w.hero.dead { w.heal_party() }
+}
+
+priv fn World.destination(w: World) -> u64 {
+    if w.hero.wants_job { return JOB_CRYSTAL.zone }
+    w.hero.heading ?? next_zone(w.hero.zone, w.hero.level)
+}
+
+priv fn World.should_travel(w: World) -> bool {
+    if w.hero.wants_job && w.hero.zone != JOB_CRYSTAL.zone { return true }
+    if w.hero.heading is .Some(_) { return true }
+    w.hero.t - w.hero.zone_since >= ZONES[w.hero.zone].stay_ms * TRAITS[w.hero.mood].stay_mult
+}
+
+priv fn World.board_here(w: World) -> Option<V2> {
+    for i in 0..QUEST_BOARDS.len() {
+        if QUEST_BOARDS[i].zone == w.hero.zone { return .Some(V2.new(QUEST_BOARDS[i].x, QUEST_BOARDS[i].y)) }
+    }
+    .None
+}
+
+priv fn World.gate_open(w: World) -> bool {
+    !w.run.active && !w.hero.wants_job && w.hero.zone == VAULT_GATE.zone && w.hero.level >= DUNGEON_MIN_LEVEL
+        && w.hero.hp * 10 >= w.hero.stats.max_hp * 7 && w.hero.t >= w.hero.gate_ready_at
+}
+
+/// Gold, a potion while hurt, or a real upgrade. Everything else stays on the ground.
+priv fn World.wants(w: World, i: u64) -> bool {
+    if w.drops[i].gold > 0 { return true }
+    let item = w.drops[i].item
+    if ITEMS[item].slot >= SLOTS { return w.hero.hp < w.hero.stats.max_hp }
+    is_upgrade(w.hero.gear[ITEMS[item].slot], item, w.hero.job, w.hero.level)
+}
+
+priv fn World.wanted_drop(w: World) -> Option<u64> {
+    let best: Option<u64> = .None
+    let near = std.f64.INFINITY
+    for i in 0..w.drops.len() {
+        if !w.drops[i].gone && w.wants(i) {
+            let d = w.drops[i].pos.dist(w.hero.pos)
+            if d < near {
+                near = d
+                best = .Some(i)
+            }
+        }
+    }
+    best
+}
+
+priv fn World.hero_walk(mut w: World, way: V2, speed: f64, dt: f64) {
+    w.hero.vel = way.unit().times(speed)
+    w.hero.pos = w.hero.pos.plus(w.hero.vel.times(dt))
+}
+
+/// Walks to a spot and reports whether the hero is within `range` of it.
+priv fn World.hero_reach(mut w: World, spot: V2, range: f64, dt: f64) -> bool {
+    let way = spot.minus(w.hero.pos)
+    if way.len() <= range { return true }
+    w.hero_walk(way, HERO_SPEED, dt)
+    false
+}
+
+priv fn World.hero_act(mut w: World, dt: f64, foe: Option<u64>, item: Option<u64>) {
+    let act = WALK
+    let fighting: u64 = 0
+    let toward = V2.new(0.0, 0.0)
+    match w.hero.state {
+        .Flee => {
+            w.heal_self()
+            if foe is .Some(i) { w.hero_walk(w.hero.pos.minus(w.enemies[i].pos), HERO_SPEED, dt) }
+            act = RUN
+        }
+        .Rest => {
+            w.heal_self()
+            w.hero.vel = V2.new(0.0, 0.0)
+            w.hero.regen += 3.0 * dt
+            while w.hero.regen >= 1.0 && w.hero.hp < w.hero.stats.max_hp {
+                w.hero.hp += 1
+                w.hero.regen -= 1.0
+            }
+            w.drift_resource(dt)
+            act = IDLE
+        }
+        .Combat => {
+            w.hero.vel = V2.new(0.0, 0.0)
+            act = IDLE
+            if foe is .Some(i) {
+                fighting = w.enemies[i].uid
+                toward = w.enemies[i].pos.minus(w.hero.pos)
+                w.set_target(fighting)
+                w.auto_attack(i)
+                if !w.enemies[i].gone { w.use_ability(i) }
+            }
+        }
+        .Chase => {
+            if foe is .Some(i) {
+                if !w.close_gap(i) { w.hero_walk(w.enemies[i].pos.minus(w.hero.pos), HERO_SPEED, dt) }
+            }
+            act = RUN
+        }
+        .Loot => {
+            if item is .Some(i) {
+                if w.hero_reach(w.drops[i].pos, PICKUP_RANGE, dt) { w.pick_up(i) }
+            }
+            w.drift_resource(dt)
+        }
+        .Wander => {
+            if w.hero.pos.dist(w.hero.goal) < 8.0 { w.hero.goal = w.stroll(w.hero.pos, w.hero.zone) }
+            w.hero_walk(w.hero.goal.minus(w.hero.pos), HERO_SPEED * 0.5, dt)
+            w.drift_resource(dt)
+        }
+        .Quest => {
+            if w.board_here() is .Some(at) {
+                if w.hero_reach(at, PICKUP_RANGE, dt) { w.visit_board() }
+            }
+        }
+        .JobChange => {
+            if w.hero_reach(V2.new(JOB_CRYSTAL.x, JOB_CRYSTAL.y), NEAR_SPOT, dt) { w.visit_crystal() }
+        }
+        .DungeonEnter => {
+            if w.hero_reach(V2.new(VAULT_GATE.x, VAULT_GATE.y), NEAR_SPOT, dt) { w.start_run() }
+        }
+        .DungeonAdvance => {
+            if w.nearest_enemy(w.hero.pos, true) is .Some(i) { w.hero_walk(w.enemies[i].pos.minus(w.hero.pos), HERO_SPEED, dt) }
+            act = RUN
+        }
+        .Travel => {
+            if w.hero.heading is .None || w.hero.wants_job { w.hero.heading = .Some(w.destination()) }
+            let z = w.hero.heading ?? 0
+            w.hero_walk(V2.new(ZONES[z].x, ZONES[z].y).minus(w.hero.pos), HERO_SPEED, dt)
+            act = RUN
+        }
+    }
+    if w.hero.dead { return }
+    w.set_target(fighting)
+    if w.hero.state == .Flee { w.note_flight() }
+    w.hero.act = if w.hero.t < w.hero.swing_until { SWING } else { act }
+    w.hero.face = face_of(if fighting != 0 { toward } else { w.hero.vel })
+    w.hero.pos = w.hero.pos.clamp(ZONES[0].x0, ZONES[0].y0, world_x_max(w.run.active), ZONES[0].y1)
+    w.track_zone()
+}
+
+/// A nearby point to stroll to, inside a zone.
+pub fn World.stroll(mut w: World, from: V2, zone: u64) -> V2 {
+    let step = V2.new(w.rng.range_f64(-100.0, 100.0), w.rng.range_f64(-100.0, 100.0))
+    from.plus(step).clamp(ZONES[zone].x0, ZONES[zone].y0, ZONES[zone].x1, ZONES[zone].y1)
+}
+
+priv fn World.track_zone(mut w: World) {
+    let zone = zone_at(w.hero.pos) ?? w.hero.zone
+    if zone == w.hero.zone { return }
+    w.hero.zone = zone
+    // Only the journey's destination restarts the stay timer, so a zone crossed on the way back to
+    // the meadow does not end the trip.
+    let arrived = match w.hero.heading {
+        .Some(h) => h == zone,
+        .None => true,
+    }
+    if arrived {
+        w.hero.heading = .None
+        w.hero.zone_since = w.hero.t
+    }
+    w.hero.goal = w.hero.pos
+    let name = ZONES[zone].name.clone()
+    w.log("Arrives in $name")
+    w.note_once("zone", "First visit to $name")
+    if !w.visited[zone] { let _ = w.tell("zone_arrive", Words { zone: name.clone() }) }
+    w.discover_zone(zone)
+    w.chat("zone_arrive", Words { zone: name.clone() })
+    w.recruit(zone)
+    if zone != JOB_CRYSTAL.zone {
+        w.hero.left_crystal = true
+        w.hero.toured[zone] = true
+    } else if w.hero.left_crystal {
+        let toured: u64 = 0
+        for seen in w.hero.toured {
+            if seen { toured += 1 }
+        }
+        if toured >= 3 {
+            w.hero.left_crystal = false
+            w.consider_job_change(.Loop)
+        }
+    }
+}
+
+/// Invites the zone's free adventurers until the party is full. They stay for good.
+pub fn World.recruit(mut w: World, zone: u64) {
+    for i in 0..w.allies.len() {
+        if w.hero.party.len() < PARTY_MAX && !w.allies[i].grouped && ALLIES[i].zone == zone {
+            w.allies[i].grouped = true
+            w.hero.party.push(i)
+            let name = ALLIES[i].name.clone()
+            w.log("$name joins the group!")
+            w.chat("ally_joined", Words { ally: .Some(i) })
+        }
+    }
+}
+
+// Combat
+
+/// The boss being fought, while it lives within 450px of a living hero.
+pub fn World.current_boss(w: World) -> Option<u64> {
+    if w.hero.dead { return .None }
+    if w.enemy_of(w.hero.boss) is .Some(i) {
+        if w.enemies[i].pos.dist(w.hero.pos) <= 450.0 { return .Some(i) }
+    }
+    .None
+}
+
+priv fn World.set_target(mut w: World, uid: u64) {
+    let found = w.enemy_of(uid)
+    let alive = if found is .Some(_) { uid } else { 0 }
+    if found is .Some(i) {
+        let def = w.enemies[i].def
+        if is_boss(def) {
+            w.hero.boss = uid
+            w.hero.fled = 0
+            if w.hero.engaged != uid {
+                w.hero.engaged = uid
+                w.boss_beat(.Engaged, ENEMIES[def].name)
+            }
+        }
+        if w.hero.target != uid { w.discover_enemy(def) }
+    }
+    w.hero.target = alive
+}
+
+priv fn World.note_flight(mut w: World) {
+    if w.current_boss() is .Some(i) {
+        let uid = w.enemies[i].uid
+        if w.hero.fled != uid {
+            w.hero.fled = uid
+            w.boss_beat(.Fled, ENEMIES[w.enemies[i].def].name)
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Roll { amount: i64, crit: bool }
+
+priv fn World.roll_hit(mut w: World, mult: f64) -> Roll {
+    let base = between(mut w.rng, w.hero.stats.damage_min, w.hero.stats.damage_max)
+    let amount = round(base.to_f64() * mult)
+    let crit = w.rng.unit() < w.hero.stats.crit
+    Roll { amount: if crit { amount * 2 } else { amount }, crit }
+}
+
+priv fn World.auto_attack(mut w: World, i: u64) {
+    if w.hero.t - w.hero.last_attack < 900.0 { return }
+    w.hero.last_attack = w.hero.t
+    w.hero.swing_until = w.hero.t + SWING_MS
+    let hit = w.roll_hit(1.0)
+    if hit.crit {
+        let name = ENEMIES[w.enemies[i].def].name.clone()
+        let amount = hit.amount
+        w.log("Critical hit on $name for $amount!")
+    }
+    w.add_resource(JOBS[w.hero.job].per_swing)
+    w.hit_enemy(i, hit.amount, .Hero, hit.crit)
+}
+
+/// The job's ability ids in priority order.
+pub fn abilities_of(job: u64) -> Vec<u64> {
+    let own: Vec<u64> = []
+    for a in [JOBS[job].a0, JOBS[job].a1, JOBS[job].a2, JOBS[job].a3] {
+        if a < ABILITIES.len() { own.push(a) }
+    }
+    own
+}
+
+priv fn World.ability_ready(w: World, a: u64) -> bool { w.hero.t >= w.hero.ready_at[a] && w.hero.resource >= ABILITIES[a].cost }
+
+/// The job's ability of this kind, if it has one ready to use.
+priv fn World.ready_ability(w: World, kind: AbilityKind) -> Option<u64> {
+    for a in abilities_of(w.hero.job) {
+        if ABILITIES[a].kind == kind { return if w.ability_ready(a) { .Some(a) } else { .None } }
+    }
+    .None
+}
+
+priv fn World.spend(mut w: World, a: u64) {
+    w.add_resource(0.0 - ABILITIES[a].cost)
+    w.hero.ready_at[a] = w.hero.t + ABILITIES[a].cooldown_ms.to_f64()
+}
+
+priv fn World.add_resource(mut w: World, amount: f64) {
+    w.hero.resource = std.f64.clamp(w.hero.resource + amount, 0.0, JOBS[w.hero.job].max_resource)
+}
+
+/// Mana returns and Rage fades while the hero is not fighting.
+priv fn World.drift_resource(mut w: World, dt: f64) { w.add_resource((JOBS[w.hero.job].regen - JOBS[w.hero.job].decay) * dt) }
+
+priv fn World.close_gap(mut w: World, i: u64) -> bool {
+    let .Some(a) = w.ready_ability(.GapCloser) else { return false }
+    w.spend(a)
+    let at = w.enemies[i].pos
+    w.hero.pos = at.minus(at.minus(w.hero.pos).unit().times(REACH * 0.9))
+    w.add_resource(ABILITIES[a].gain)
+    let name = ABILITIES[a].name.clone()
+    let foe = ENEMIES[w.enemies[i].def].name.clone()
+    w.log("Uses $name on $foe!")
+    if ABILITIES[a].mult > 0.0 {
+        let hit = w.roll_hit(ABILITIES[a].mult)
+        w.hit_enemy(i, hit.amount, .Hero, hit.crit)
+    }
+    true
+}
+
+/// Uses the first ready attack ability on the enemy being fought.
+priv fn World.use_ability(mut w: World, i: u64) {
+    for a in abilities_of(w.hero.job) {
+        let kind = ABILITIES[a].kind
+        if (kind == .Bleed || kind == .MeleeHit) && w.ability_ready(a) {
+            w.spend(a)
+            w.hero.swing_until = w.hero.t + SWING_MS
+            let name = ABILITIES[a].name.clone()
+            let foe = ENEMIES[w.enemies[i].def].name.clone()
+            if kind == .Bleed {
+                w.enemies[i].bleed_min = ABILITIES[a].tick_min
+                w.enemies[i].bleed_max = ABILITIES[a].tick_max
+                w.enemies[i].bleed_left = ABILITIES[a].tick_count
+                w.enemies[i].bleed_every = ABILITIES[a].tick_interval_ms.to_f64()
+                w.enemies[i].bleed_next = w.enemies[i].t + w.enemies[i].bleed_every
+                w.enemies[i].bleed_by = .Hero
+                w.log("$name afflicts $foe - taking damage over time!")
+            } else {
+                w.strike_with(i, a, name, foe)
+            }
+            return
+        }
+    }
+}
+
+priv fn World.strike_with(mut w: World, i: u64, a: u64, name: str, foe: str) {
+    if ABILITIES[a].hit_count <= 1 {
+        let hit = w.roll_hit(ABILITIES[a].mult)
+        let amount = hit.amount
+        let note = if hit.crit { " (Critical!)" } else { "" }
+        w.log("$name hits $foe for $amount!$note")
+        w.hit_enemy(i, amount, .Hero, hit.crit)
+        return
+    }
+    let landed: i64 = 0
+    let total: i64 = 0
+    let crit = false
+    for _ in 0..ABILITIES[a].hit_count {
+        if !w.enemies[i].gone {
+            let hit = w.roll_hit(ABILITIES[a].mult)
+            w.hit_enemy(i, hit.amount, .Hero, hit.crit)
+            landed += 1
+            total += hit.amount
+            crit = crit || hit.crit
+        }
+    }
+    let times = if landed == 1 { "time" } else { "times" }
+    let note = if crit { " (Critical!)" } else { "" }
+    w.log("$name hits $foe $landed $times for $total!$note")
+}
+
+/// Heals the hero, returning how much HP came back.
+pub fn World.heal_hero(mut w: World, amount: i64) -> i64 {
+    let before = w.hero.hp
+    w.hero.hp = min_i(w.hero.stats.max_hp, before + amount)
+    let gained = w.hero.hp - before
+    w.healed(w.hero.pos, gained)
+    gained
+}
+
+priv fn World.heal_self(mut w: World) {
+    let .Some(a) = w.ready_ability(.SelfHeal) else { return }
+    w.spend(a)
+    let healed = w.heal_hero((w.hero.stats.max_hp.to_f64() * ABILITIES[a].heal_percent).to_i64())
+    if healed > 0 {
+        let name = ABILITIES[a].name.clone()
+        w.log("Uses $name - recovers $healed HP!")
+    }
+}
+
+/// Everyone a healer can help: the hero first, then living party members.
+pub fn World.party_health(w: World) -> Vec<(Who, Health)> {
+    let members: Vec<(Who, Health)> = []
+    if !w.hero.dead { members.push((.Hero, Health { hp: w.hero.hp, max_hp: w.hero.stats.max_hp })) }
+    for i in w.hero.party {
+        if !w.allies[i].dead { members.push((.Ally(i), Health { hp: w.allies[i].hp, max_hp: w.allies[i].max_hp })) }
+    }
+    members
+}
+
+/// Heals the party member in most need; returns who and by how much.
+pub fn World.mend(mut w: World, below: f64, percent: f64) -> Option<Who> {
+    let members = w.party_health()
+    let health: Vec<Health> = []
+    for m in members { health.push(m.1) }
+    let .Some(k) = pick_heal(health, below) else { return .None }
+    let amount = heal_amount(health[k].max_hp, percent)
+    let who = members[k].0
+    match who {
+        .Hero => { let _ = w.heal_hero(amount) }
+        .Ally(i) => {
+            let before = w.allies[i].hp
+            w.allies[i].hp = min_i(w.allies[i].max_hp, before + amount)
+            w.healed(w.allies[i].pos, w.allies[i].hp - before)
+        }
+        .Nobody => {}
+    }
+    .Some(who)
+}
+
+priv fn World.heal_party(mut w: World) {
+    let .Some(a) = w.ready_ability(.AllyHeal) else { return }
+    if w.mend(ABILITIES[a].heal_below, ABILITIES[a].heal_percent) is .Some(who) {
+        w.spend(a)
+        let name = ABILITIES[a].name.clone()
+        let patient = match who {
+            .Ally(i) => ALLIES[i].name.clone(),
+            _ => w.hero.name.clone(),
+        }
+        w.log("$name heals $patient")
+    }
+}
+
+/// Damage to the hero from the enemy at `i`.
+pub fn World.hit_hero(mut w: World, raw: i64, i: u64) {
+    if w.hero.dead { return }
+    let def = w.enemies[i].def
+    w.hero.hurt_by = ENEMIES[def].name.clone()
+    let amount = mitigate(raw, w.hero.stats.armor)
+    w.hero.taken += min_i(amount, w.hero.hp)
+    w.hero.hp = max_i(0, w.hero.hp - amount)
+    let boss = match w.enemy_of(w.hero.target) {
+        .Some(t) => is_boss(w.enemies[t].def),
+        .None => false,
+    }
+    w.struck("h", w.hero.pos, w.hero.pos.minus(w.enemies[i].pos), amount, false, true, boss, w.hero.stats.max_hp)
+    if w.hero.hp > 0 && w.hero.hp * 10 < w.hero.stats.max_hp * 3 && !w.hero.low_hp_said {
+        w.hero.low_hp_said = true
+        w.chat("leader_low_hp", Words {})
+        let _ = w.tell("low_hp", Words {})
+    }
+    w.add_resource(JOBS[w.hero.job].per_hit)
+    if w.hero.hp <= 0 { w.hero_die() }
+}
+
+priv fn World.total_kills(w: World) -> i64 {
+    let n: i64 = 0
+    for k in w.hero.kills { n += k }
+    n
+}
+
+priv fn World.hero_die(mut w: World) {
+    let boss = w.current_boss()
+    w.hero.dead = true
+    w.hero.deaths += 1
+    w.hero.respawn_at = w.now + 2000.0
+    let killer = w.hero.hurt_by.clone()
+    if boss is .Some(i) {
+        killer = ENEMIES[w.enemies[i].def].name.clone()
+        w.boss_beat(.Defeated, killer)
+    }
+    let card = quote(w.recap(killer, w.total_kills() - w.hero.life_kills))
+    w.events.push("[\"recap\",$card]")
+    if w.now >= w.hush_death_until { let _ = w.tell("death", Words { killer: killer.clone() }) }
+    let slayer = or(killer, "an unseen foe")
+    let level = w.hero.level
+    w.note("death", "Died to $slayer at level $level")
+    w.chat("leader_died", Words {})
+    w.hero.target = 0
+    w.hero.boss = 0
+    w.log("Character died - respawning")
+}
+
+priv fn World.hero_respawn(mut w: World) {
+    let home = V2.new(0.0, 0.0)
+    w.hero.dead = false
+    w.hero.hp = w.hero.stats.max_hp
+    w.hero.low_hp_said = false
+    w.hero.pos = home
+    w.hero.goal = home
+    w.hero.zone = 0
+    w.hero.zone_since = w.hero.t
+    w.hero.heading = .None
+    w.hero.life_start = w.hero.t
+    w.hero.life_kills = w.total_kills()
+    w.hero.hurt_by = ""
+    w.hero.resource = 0.0
+    w.hero.ready_at = Vec.filled(ABILITIES.len(), 0.0)
+}
+
+// Growth
+
+pub fn World.refresh_stats(mut w: World) {
+    let up = w.hero.level - 1
+    let hp = 60 + up * HP_PER_LEVEL
+    let more = up * DAMAGE_PER_LEVEL
+    w.hero.stats = derive_stats(hp, 4 + more, 8 + more, w.hero.gear, w.hero.job)
+    w.hero.hp = min_i(w.hero.hp, w.hero.stats.max_hp)
+}
+
+pub fn World.gain_xp(mut w: World, amount: i64) {
+    let r = apply_xp(w.hero.level, w.hero.xp, amount)
+    w.hero.level = r.level
+    w.hero.xp = r.xp
+    let level = r.level
+    if r.gained > 0 {
+        w.refresh_stats()
+        w.hero.hp += r.gained * HP_PER_LEVEL
+        w.log("Leveled up to $level!")
+        w.sound("levelup")
+        w.note("level", "Reached level $level")
+        let _ = w.tell("level_up", Words { level: "$level" })
+        w.chat("leader_level_up", Words { level: "$level" })
+    }
+    let job = w.hero.job
+    if level >= MAX_LEVEL && !w.hero.mastered[job] {
+        w.hero.mastered[job] = true
+        let name = JOBS[job].name.clone()
+        w.note("job", "Mastered $name")
+        if !w.hero.mastered.contains(false) { w.note("job", "Mastered every job") }
+        w.consider_job_change(.Cap)
+    }
+}
+
+pub fn World.gain_gold(mut w: World, amount: i64) {
+    let paid = round(amount.to_f64() * JOBS[w.hero.job].gold_mult)
+    w.hero.gold += paid
+    w.hero.earned += paid
+}
+
+pub fn World.hero_kill(mut w: World, def: u64) {
+    w.hero.kills[def] += 1
+    w.discover_enemy(def)
+    let name = ENEMIES[def].name.clone()
+    w.log("Defeated $name")
+    w.gain_xp(ENEMIES[def].xp_reward)
+    if w.hero.quest is .Some(q) {
+        if QUESTS[q].target == name {
+            w.hero.progress += 1
+            let title = QUESTS[q].name.clone()
+            if w.hero.progress >= QUESTS[q].count { w.log("Quest ready to turn in: $title") }
+        }
+    }
+}
+
+priv fn World.pick_up(mut w: World, i: u64) {
+    w.drops[i].gone = true
+    if w.drops[i].gold > 0 { w.gain_gold(w.drops[i].gold) } else { w.acquire(w.drops[i].item) }
+}
+
+/// The hero now owns this item: it drinks potions and wears real upgrades.
+pub fn World.acquire(mut w: World, item: u64) {
+    if item >= ITEMS.len() { return }
+    let name = item_name(item)
+    w.discover_item(item)
+    if ITEMS[item].rarity == EPIC {
+        w.note("loot", "Found the epic $name")
+        let _ = w.tell("epic_loot", Words { item: name.clone() })
+    }
+    let slot = ITEMS[item].slot
+    if slot >= SLOTS {
+        w.log("Used $name")
+        let _ = w.heal_hero(ITEMS[item].heal)
+        return
+    }
+    let needs = ITEMS[item].level_req
+    if w.hero.level < needs {
+        w.log("Received $name - needs level $needs")
+        return
+    }
+    if !is_upgrade(w.hero.gear[slot], item, w.hero.job, w.hero.level) {
+        w.log("Found $name - current gear is better")
+        return
+    }
+    w.hero.gear[slot] = item
+    w.refresh_stats()
+    let stats = describe_stats(item)
+    w.log("Equipped $name ($stats)")
+    w.gear_changed()
+    if ITEMS[item].rarity >= 2 { w.chat("leader_loot", Words { item: name.clone() }) }
+}
+
+// Quests
+
+/// The next quest on offer, in rotation. Finishing them all starts the list again.
+pub fn World.next_quest(mut w: World) -> Option<u64> {
+    if !w.hero.done.contains(false) { w.hero.done = Vec.filled(QUESTS.len(), false) }
+    for step in 1..=QUESTS.len() {
+        let q = (w.hero.last_offered + step) % QUESTS.len()
+        if !w.hero.done[q] && w.hero.level >= QUESTS[q].min_level && w.unlocked(q) { return .Some(q) }
+    }
+    .None
+}
+
+priv fn World.unlocked(w: World, q: u64) -> bool {
+    if QUESTS[q].after == "" { return true }
+    for id in QUESTS[q].after.split(" ") {
+        for k in 0..QUESTS.len() {
+            if QUESTS[k].id == id && !w.hero.done[k] { return false }
+        }
+    }
+    true
+}
+
+priv fn World.quest_business(mut w: World) -> bool {
+    if w.hero.quest is .Some(q) { return w.hero.progress >= QUESTS[q].count }
+    w.next_quest() is .Some(_)
+}
+
+/// Turns in a finished quest and takes the next one, in a single visit.
+pub fn World.visit_board(mut w: World) {
+    if w.hero.quest is .Some(q) {
+        if w.hero.progress < QUESTS[q].count { return }
+        let name = QUESTS[q].name.clone()
+        w.log("Turned in quest: $name")
+        w.note("quest", "Completed $name")
+        let _ = w.tell("quest_done", Words { quest: name.clone() })
+        w.hero.quest = .None
+        w.hero.progress = 0
+        w.hero.done[q] = true
+        w.quest_changed()
+        w.gain_xp(QUESTS[q].xp)
+        if QUESTS[q].reward != "" { w.acquire(item_index(QUESTS[q].reward)) }
+    }
+    if w.next_quest() is .Some(q) {
+        w.hero.last_offered = q
+        w.hero.quest = .Some(q)
+        w.hero.progress = 0
+        let name = QUESTS[q].name.clone()
+        let count = QUESTS[q].count
+        let target = QUESTS[q].target.clone()
+        w.log("Accepted quest: $name (0/$count $target)")
+        w.quest_changed()
+    }
+}
+
+// Jobs
+
+/// Every job's level, 0 for one never taken.
+pub fn World.job_levels(w: World) -> [i64; 7] {
+    let levels: [i64; 7] = [0, 0, 0, 0, 0, 0, 0]
+    for i in 0..JOB_COUNT { levels[i] = w.hero.jobs[i].level }
+    levels[w.hero.job] = w.hero.level
+    levels
+}
+
+priv fn World.consider_job_change(mut w: World, cause: SwitchCause) {
+    if !w.hero.wants_job && switch_due(w.hero.job, w.job_levels(), cause) { w.hero.wants_job = true }
+}
+
+priv fn World.visit_crystal(mut w: World) {
+    w.hero.wants_job = false
+    let roll = w.rng.unit()
+    if pick_next_job(w.hero.job, w.job_levels(), TRAITS[w.hero.mood].id, roll) is .Some(job) { w.change_job(job) }
+}
+
+/// Puts the current job's progress away and takes up another, new or known.
+pub fn World.change_job(mut w: World, job: u64) {
+    let old = w.hero.job
+    let levels = w.job_levels()
+    w.hero.jobs[old] = JobProgress { level: w.hero.level, xp: w.hero.xp, gear: w.hero.gear }
+    if w.hero.jobs[job].level == 0 {
+        let start = catch_up_level(levels)
+        w.hero.jobs[job] = JobProgress { level: start, xp: starting_xp(start), gear: inherit_gear(w.hero.gear, start) }
+    }
+    w.hero.job = job
+    w.hero.level = w.hero.jobs[job].level
+    w.hero.xp = w.hero.jobs[job].xp
+    w.hero.gear = w.hero.jobs[job].gear
+    w.refresh_stats()
+    w.hero.hp = w.hero.stats.max_hp
+    w.hero.resource = 0.0
+    w.hero.ready_at = Vec.filled(ABILITIES.len(), 0.0)
+    w.hero.left_crystal = false
+    w.hero.toured = Vec.filled(ZONES.len(), false)
+    let from = JOBS[old].name.clone()
+    let to = JOBS[job].name.clone()
+    let level = w.hero.level
+    w.log("Changed job: $from -> $to (level $level)")
+    w.note("job", "Took up $to (level $level)")
+    let _ = w.tell("job_change", Words { job: to.clone(), level: "$level" })
+    w.gear_changed()
+}

@@ -1,0 +1,148 @@
+/// What the browser calls: create a world, step it, and read the frame or a panel's text.
+/// Each call that produces text leaves it in the world and returns its length; `aw_read` copies it.
+namespace aw
+
+fn World.frame(mut w: World) {
+    let out = std.bytes.Bytes.with_capacity(4096)
+    let h = w.hero.pos
+    out.push_str("{\"t\":${num(w.now)},\"h\":[${num(h.x)},${num(h.y)},${w.hero.act},${w.hero.face},${flag(w.hero.dead)}],\"a\":[")
+    for i in 0..w.allies.len() {
+        if i > 0 { out.push_str(",") }
+        let p = w.allies[i].pos
+        out.push_str("[${num(p.x)},${num(p.y)},${w.allies[i].act},${w.allies[i].face},${flag(w.allies[i].dead)}")
+        out.push_str(",${quote(ALLIES[i].name)},${w.allies[i].level},${w.allies[i].hp},${w.allies[i].max_hp}]")
+    }
+    out.push_str("],\"e\":[")
+    for i in 0..w.enemies.len() {
+        if i > 0 { out.push_str(",") }
+        let p = w.enemies[i].pos
+        let windup = flag(w.enemies[i].windup_until >= 0.0)
+        out.push_str("[${w.enemies[i].uid},${w.enemies[i].def},${num(p.x)},${num(p.y)},${w.enemies[i].act},${w.enemies[i].face}")
+        out.push_str(",${w.enemies[i].hp},${ENEMIES[w.enemies[i].def].max_hp},$windup]")
+    }
+    out.push_str("],\"d\":[")
+    for i in 0..w.drops.len() {
+        if i > 0 { out.push_str(",") }
+        let p = w.drops[i].pos
+        let id = if w.drops[i].gold > 0 { "" } else { ITEMS[w.drops[i].item].id.clone() }
+        out.push_str("[${w.drops[i].uid},\"$id\",${num(p.x)},${num(p.y)}]")
+    }
+    out.push_str("],")
+    w.push_hud(mut out)
+    out.push_str(",\"ev\":[")
+    for i in 0..w.events.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str(w.events[i])
+    }
+    out.push_str("]}")
+    w.events.clear()
+    w.out = out
+}
+
+fn flag(b: bool) -> str { if b { "1" } else { "0" } }
+
+fn World.push_hud(w: World, mut out: std.bytes.Bytes) {
+    let job = w.hero.job
+    let base = starting_xp(w.hero.level)
+    let next = next_threshold(w.hero.level)
+    let need = if next < 0 { 0 } else { next - base }
+    out.push_str("\"hud\":{\"name\":${quote(w.hero.name)},\"title\":${quote(TRAITS[w.hero.mood].title)},\"job\":$job,\"level\":${w.hero.level}")
+    out.push_str(",\"hp\":${w.hero.hp},\"maxHp\":${w.hero.stats.max_hp},\"xp\":${w.hero.xp - base},\"xpNeed\":$need")
+    out.push_str(",\"res\":${num(w.hero.resource)},\"maxRes\":${num(JOBS[job].max_resource)},\"resName\":\"${JOBS[job].resource}\"")
+    out.push_str(",\"gold\":${w.hero.gold},\"doing\":${quote(w.hero.state.label())},\"quest\":${quote(w.quest_text())}")
+    let marker = match w.hero.quest {
+        .Some(q) => w.hero.progress >= QUESTS[q].count,
+        .None => true,
+    }
+    out.push_str(",\"marker\":$marker,\"zone\":${quote(ZONES[w.hero.zone].name)},\"dungeon\":${w.run.active}")
+    out.push_str(",\"crypt\":${w.hero.zone == CRYPT || w.hero.zone == VAULT},\"travel\":${w.hero.state == .Travel},\"party\":[")
+    for k in 0..w.hero.party.len() {
+        if k > 0 { out.push_str(",") }
+        out.push_str("${w.hero.party[k]}")
+    }
+    out.push_str("],\"abilities\":[")
+    let own = abilities_of(job)
+    for k in 0..own.len() {
+        let a = own[k]
+        if k > 0 { out.push_str(",") }
+        let left = std.f64.max(0.0, w.hero.ready_at[a] - w.hero.t) / ABILITIES[a].cooldown_ms.to_f64()
+        let ready = flag(left <= 0.0 && w.hero.resource >= ABILITIES[a].cost)
+        out.push_str("[\"${ABILITIES[a].id}\",${quote(ABILITIES[a].name)},${std.text.fmt_f64_fixed(left, 3)},$ready]")
+    }
+    out.push_str("]")
+    if w.current_boss() is .Some(i) {
+        let def = w.enemies[i].def
+        let focus = std.text.fmt_f64_fixed(boss_focus(w.enemies[i].pos.dist(w.hero.pos)), 3)
+        out.push_str(",\"boss\":[${w.enemies[i].uid},${quote(ENEMIES[def].name)},${w.enemies[i].hp},${ENEMIES[def].max_hp},$focus]")
+    }
+    if w.enemy_of(w.hero.target) is .Some(i) {
+        let def = w.enemies[i].def
+        out.push_str(",\"target\":[${w.enemies[i].uid},${quote(ENEMIES[def].name)},${w.enemies[i].hp},${ENEMIES[def].max_hp}")
+        out.push_str(",${ENEMIES[def].attack_min},${ENEMIES[def].attack_max},${flag(is_boss(def))}]")
+    }
+    out.push_str("}")
+}
+
+fn World.panel(mut w: World, which: u32, a: u32, b: u32) {
+    let text = match which {
+        0 => w.sheet(),
+        1 => w.journal_text(),
+        2 => w.codex_list(a.to_u64()),
+        _ => w.codex_entry(a.to_u64(), b.to_u64()),
+    }
+    w.out.clear()
+    w.out.push_str(text)
+}
+
+/// Creates a world and returns its handle. A `job` or `mood` past the last one is random.
+@export("aw_new")
+pub fn aw_new(seed: u32, job: u32, mood: u32) -> u64 {
+    std.hot.try_box_new(World.new(seed.to_u64(), job.to_u64(), mood.to_u64())).unwrap_or(0)
+}
+
+@export("aw_drop")
+pub fn aw_drop(world: u64) { let _ = std.hot.try_box_drop<World>(world) }
+
+/// Runs `steps` steps of `dt` seconds, then builds the frame. Zero steps redraws a paused world.
+@export("aw_frame")
+pub fn aw_frame(world: u64, steps: u32, dt: f64) -> u32 {
+    let n = std.hot.try_with_box_mut(world) { (mut w: World) -> u64 =>
+        for _ in 0..steps { w.step(dt) }
+        w.frame()
+        w.out.len()
+    }
+    (n ?? 0).to_u32()
+}
+
+/// Builds a panel's text: 0 sheet, 1 journal, 2 codex tab `a`, 3 codex entry `b` of tab `a`.
+@export("aw_panel")
+pub fn aw_panel(world: u64, which: u32, a: u32, b: u32) -> u32 {
+    let n = std.hot.try_with_box_mut(world) { (mut w: World) -> u64 =>
+        w.panel(which, a, b)
+        w.out.len()
+    }
+    (n ?? 0).to_u32()
+}
+
+@export("aw_read")
+pub fn aw_read(world: u64, mut into: [u8]) -> u32 {
+    let text = std.hot.try_with_box(world) { (w: World) -> Vec<u8> => w.out.view_of().to_vec() }
+    match move text {
+        .Some(v) => std.slice.copy_bytes(mut into, v).to_u32(),
+        .None => 0,
+    }
+}
+
+/// Reaches every export, so the linker keeps them all.
+@export("aw_root")
+pub fn root(run: u32) -> u32 {
+    if run == 1 {
+        let world = aw_new(1, 0, 0)
+        let buffer: [u8; 1] = [0]
+        let _ = aw_frame(world, 1, 0.1)
+        let _ = aw_panel(world, 0, 0, 0)
+        let _ = aw_read(world, mut buffer)
+        aw_drop(world)
+    }
+    1
+}

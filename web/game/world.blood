@@ -1,0 +1,497 @@
+/// The running world: its state, the event stream the browser plays back, and everyone's voices
+/// (activity log, party chat, narrator, journal and codex).
+namespace aw
+
+/// Animations, matching the order the browser draws them in.
+pub const IDLE: u64 = 0
+pub const WALK: u64 = 1
+pub const RUN: u64 = 2
+pub const SWING: u64 = 3
+pub const SWING_MS: f64 = 400.0
+pub const REACH: f64 = 28.0
+pub const NEVER: f64 = -1000000000.0
+
+@derive(Copy, Eq)
+pub enum Who { Nobody, Hero, Ally(u64) }
+
+pub struct JobProgress { pub level: i64, pub xp: i64, pub gear: [u64; 6] }
+
+pub struct Hero {
+    pub name: str
+    pub mood: u64
+    pub job: u64
+    pub level: i64
+    pub xp: i64
+    pub gear: [u64; 6]
+    pub gold: i64
+    pub pos: V2
+    pub vel: V2
+    pub goal: V2
+    pub hp: i64
+    pub stats: Stats
+    pub state: State
+    pub act: u64
+    pub face: u64
+    /// The hero's own clock in milliseconds. It stops while the hero is down.
+    pub t: f64
+    pub last_attack: f64
+    pub swing_until: f64
+    pub dead: bool
+    pub respawn_at: f64
+    pub regen: f64
+    pub resource: f64
+    /// When each ability is ready again, by ABILITIES index.
+    pub ready_at: Vec<f64>
+    /// Enemy uids; 0 means none.
+    pub target: u64
+    pub boss: u64
+    pub engaged: u64
+    pub fled: u64
+    pub zone: u64
+    pub zone_since: f64
+    /// The zone this journey leads to. Zones crossed on the way are not arrivals.
+    pub heading: Option<u64>
+    pub party: Vec<u64>
+    pub quest: Option<u64>
+    pub progress: i64
+    pub done: Vec<bool>
+    pub last_offered: u64
+    pub low_hp_said: bool
+    pub hurt_by: str
+    pub life_start: f64
+    pub life_kills: i64
+    pub kills: Vec<i64>
+    pub deaths: i64
+    pub dealt: i64
+    pub taken: i64
+    pub earned: i64
+    pub jobs: Vec<JobProgress>
+    pub mastered: Vec<bool>
+    pub wants_job: bool
+    pub left_crystal: bool
+    pub toured: Vec<bool>
+    pub gate_ready_at: f64
+}
+
+pub struct Ally {
+    pub pos: V2
+    pub vel: V2
+    pub goal: V2
+    pub hp: i64
+    pub max_hp: i64
+    pub damage_min: i64
+    pub damage_max: i64
+    pub level: i64
+    pub xp: i64
+    pub grouped: bool
+    pub act: u64
+    pub face: u64
+    pub t: f64
+    pub last_attack: f64
+    pub swing_until: f64
+    pub dead: bool
+    pub respawn_at: f64
+    pub regen: f64
+    pub next_heal: f64
+    pub spoke_at: f64
+}
+
+pub struct Enemy {
+    pub uid: u64
+    pub def: u64
+    pub pos: V2
+    pub vel: V2
+    /// Its SPAWNS index; none for enemies a boss summons.
+    pub home: Option<u64>
+    pub hp: i64
+    pub act: u64
+    pub face: u64
+    pub t: f64
+    pub last_attack: f64
+    pub swing_until: f64
+    pub gone: bool
+    pub hit_by: Who
+    pub bleed_min: i64
+    pub bleed_max: i64
+    pub bleed_left: i64
+    pub bleed_every: f64
+    pub bleed_next: f64
+    pub bleed_by: Who
+    pub dungeon: bool
+    pub final_boss: bool
+    pub next_heavy: f64
+    pub windup_until: f64
+    pub summoned: bool
+}
+
+pub struct Drop { pub uid: u64, pub item: u64, pub gold: i64, pub pos: V2, pub expires: f64, pub gone: bool }
+
+pub struct Entry { pub t: f64, pub kind: str, pub text: str }
+
+pub struct DungeonRun { pub active: bool, pub time_s: f64, pub clear_in: f64, pub pulled: Vec<u64>, pub cleared: i64, pub failed: i64 }
+
+pub struct World {
+    pub rng: std.rand.Rng
+    pub now: f64
+    pub hero: Hero
+    pub allies: Vec<Ally>
+    pub enemies: Vec<Enemy>
+    pub drops: Vec<Drop>
+    /// When each SPAWNS entry respawns, or NEVER while its enemy lives.
+    pub spawn_at: Vec<f64>
+    pub last_uid: u64
+    /// JSON events since the last frame the browser read.
+    pub events: Vec<str>
+    pub journal: Vec<Entry>
+    pub met: Vec<bool>
+    pub found: Vec<bool>
+    pub visited: Vec<bool>
+    pub chat_at: f64
+    pub ambient_at: f64
+    pub story_at: f64
+    pub hush_death_until: f64
+    pub run: DungeonRun
+    pub out: std.bytes.Bytes
+}
+
+/// A world with everyone at their starting place. A `job` or `mood` past the last one is random.
+pub fn World.new(seed: u64, job: u64, mood: u64) -> World {
+    let rng = std.rand.seeded(seed)
+    let picked = if job < JOBS.len() { job } else { rng.below(JOBS.len()) }
+    let name = HERO_NAMES[rng.below(HERO_NAMES.len())].clone()
+    let trait_id = if mood < TRAITS.len() { mood } else { rng.below(TRAITS.len()) }
+    let origin = V2.new(0.0, 0.0)
+    let jobs: Vec<JobProgress> = []
+    for _ in 0..JOB_COUNT { jobs.push(JobProgress { level: 0, xp: 0, gear: NO_GEAR }) }
+    let stats = derive_stats(60, 4, 8, NO_GEAR, picked)
+    let hero = Hero {
+        name, mood: trait_id, job: picked, level: 1, xp: 0, gear: NO_GEAR, gold: 0
+        pos: origin, vel: origin, goal: origin, hp: 60, stats
+        state: .Wander, act: IDLE, face: 2, t: 0.0, last_attack: 0.0, swing_until: 0.0
+        dead: false, respawn_at: 0.0, regen: 0.0, resource: 0.0, ready_at: Vec.filled(ABILITIES.len(), 0.0)
+        target: 0, boss: 0, engaged: 0, fled: 0, zone: 0, zone_since: 0.0, heading: .None, party: []
+        quest: .None, progress: 0, done: Vec.filled(QUESTS.len(), false), last_offered: QUESTS.len() - 1
+        low_hp_said: false, hurt_by: "", life_start: 0.0, life_kills: 0, kills: Vec.filled(ENEMIES.len(), 0)
+        deaths: 0, dealt: 0, taken: 0, earned: 0, jobs, mastered: Vec.filled(JOB_COUNT, false)
+        wants_job: false, left_crystal: false, toured: Vec.filled(ZONES.len(), false), gate_ready_at: 0.0
+    }
+    let allies: Vec<Ally> = []
+    for i in 0..ALLIES.len() {
+        let role = ALLIES[i].job
+        let at = V2.new(ALLIES[i].x, ALLIES[i].y)
+        let hp = max_i(1, round(ALLIES[i].max_hp.to_f64() * JOBS[role].ally_hp))
+        let low = max_i(1, round(ALLIES[i].damage_min.to_f64() * JOBS[role].ally_damage))
+        let high = max_i(low, round(ALLIES[i].damage_max.to_f64() * JOBS[role].ally_damage))
+        allies.push(Ally {
+            pos: at, vel: origin, goal: at, hp, max_hp: hp, damage_min: low, damage_max: high, level: 1, xp: 0
+            grouped: false, act: IDLE, face: 2, t: 0.0, last_attack: 0.0, swing_until: 0.0, dead: false
+            respawn_at: 0.0, regen: 0.0, next_heal: 0.0, spoke_at: NEVER
+        })
+    }
+    let w = World {
+        rng, now: 0.0, hero, allies, enemies: [], drops: [], spawn_at: Vec.filled(SPAWNS.len(), NEVER), last_uid: 0
+        events: [], journal: [], met: Vec.filled(ENEMIES.len(), false), found: Vec.filled(ITEMS.len(), false)
+        visited: Vec.filled(ZONES.len(), false), chat_at: NEVER, ambient_at: 0.0, story_at: NEVER, hush_death_until: NEVER
+        run: DungeonRun { active: false, time_s: 0.0, clear_in: -1.0, pulled: [], cleared: 0, failed: 0 }
+        out: std.bytes.Bytes.new()
+    }
+    for i in 0..SPAWNS.len() {
+        if !SPAWNS[i].dungeon { w.spawn(i) }
+    }
+    w.ambient_at = w.ambient_delay()
+    let start = ZONES[0].name.clone()
+    w.note("start", "Set out from $start")
+    w.note("zone", "First visit to $start")
+    w.recruit(0)
+    w.discover_zone(0)
+    w.gear_changed()
+    w
+}
+
+/// Advances everything by `dt` seconds of game time.
+pub fn World.step(mut w: World, dt: f64) {
+    w.now += dt * 1000.0
+    if w.now >= w.ambient_at {
+        w.ambient_at = w.now + w.ambient_delay()
+        w.chat("ambient", Words {})
+    }
+    for i in 0..w.allies.len() { w.ally_step(i, dt) }
+    w.hero_step(dt)
+    let count = w.enemies.len()
+    for i in 0..count { w.enemy_step(i, dt) }
+    w.run_step(dt)
+    for i in 0..w.drops.len() {
+        if w.now >= w.drops[i].expires { w.drops[i].gone = true }
+    }
+    for i in 0..SPAWNS.len() {
+        if w.spawn_at[i] != NEVER && w.now >= w.spawn_at[i] { w.spawn(i) }
+    }
+    w.enemies.retain { e => !e.gone }
+    w.drops.retain { d => !d.gone }
+}
+
+pub fn World.next_uid(mut w: World) -> u64 {
+    w.last_uid += 1
+    w.last_uid
+}
+
+/// The living enemy with this uid.
+pub fn World.enemy_of(w: World, uid: u64) -> Option<u64> {
+    if uid == 0 { return .None }
+    for i in 0..w.enemies.len() {
+        if w.enemies[i].uid == uid && !w.enemies[i].gone { return .Some(i) }
+    }
+    .None
+}
+
+pub fn World.nearest_enemy(w: World, from: V2, dungeon_only: bool) -> Option<u64> {
+    let best: Option<u64> = .None
+    let near = std.f64.INFINITY
+    for i in 0..w.enemies.len() {
+        if !w.enemies[i].gone && (w.enemies[i].dungeon || !dungeon_only) {
+            let d = w.enemies[i].pos.dist(from)
+            if d < near {
+                near = d
+                best = .Some(i)
+            }
+        }
+    }
+    best
+}
+
+pub fn is_boss(def: u64) -> bool { ENEMIES[def].drop != "" }
+
+/// The LPC sheet row a mover faces: up, left, down, right.
+pub fn face_of(v: V2) -> u64 {
+    if v.len() < 1.0 { return 2 }
+    if std.f64.abs(v.x) > std.f64.abs(v.y) { return if v.x > 0.0 { 3 } else { 1 } }
+    if v.y > 0.0 { 2 } else { 0 }
+}
+
+// Events for the browser
+
+pub fn quote(s: str) -> str { std.text.fmt_quoted(s) }
+pub fn num(x: f64) -> str { std.text.fmt_f64_fixed(x, 1) }
+
+pub fn World.log(mut w: World, text: str) {
+    let q = quote(text)
+    w.events.push("[\"log\",$q]")
+}
+
+pub fn World.sound(mut w: World, name: str) { w.events.push("[\"sfx\",\"$name\"]") }
+
+pub fn World.banner(mut w: World, text: str, style: str) {
+    let q = quote(text)
+    w.events.push("[\"banner\",$q,\"$style\"]")
+}
+
+pub fn World.healed(mut w: World, at: V2, amount: i64) {
+    if amount <= 0 { return }
+    let x = num(at.x)
+    let y = num(at.y)
+    w.events.push("[\"heal\",$x,$y,$amount]")
+}
+
+/// A landed hit: a number, a flash, a nudge along `push`, and a shake for heavy blows.
+pub fn World.struck(mut w: World, key: str, at: V2, push: V2, amount: i64, crit: bool, on_hero: bool, boss: bool, max_hp: i64) {
+    let way = if push.len() < 1.0 { V2.new(1.0, 0.0) } else { push.unit() }
+    let x = num(at.x)
+    let y = num(at.y)
+    let kx = num(way.x)
+    let ky = num(way.y)
+    let size = num(number_scale(amount, crit, boss))
+    let kind: u64 = if crit { 1 } else if on_hero { 2 } else { 0 }
+    w.events.push("[\"hit\",\"$key\",$x,$y,$amount,$kind,$size,$kx,$ky]")
+    let shake = shake_strength(amount, crit, on_hero, boss, max_hp)
+    if shake > 0.0 {
+        let s = std.text.fmt_f64_fixed(shake, 2)
+        w.events.push("[\"shake\",$s]")
+    }
+}
+
+pub fn World.quest_changed(mut w: World) {
+    if w.hero.quest is .None { w.sound("quest_complete") } else if w.hero.progress == 0 { w.sound("quest_accept") }
+}
+
+/// Sends the equipped items and their tooltips.
+pub fn World.gear_changed(mut w: World) {
+    let parts: Vec<str> = []
+    for s in 0..SLOTS {
+        let i = w.hero.gear[s]
+        let slot = SLOT_LABELS[s].clone()
+        if i < ITEMS.len() {
+            let stats = describe_stats(i)
+            let name = item_name(i)
+            let rarity = RARITY_NAMES[ITEMS[i].rarity].clone()
+            let level = ITEMS[i].level_req
+            let id = quote(ITEMS[i].id)
+            let tip = quote("$name\n$stats\n$slot - level $level $rarity")
+            parts.push("[$id,$tip]")
+        } else {
+            let tip = quote("$slot: empty")
+            parts.push("[\"\",$tip]")
+        }
+    }
+    let all = std.text.join(parts, ",")
+    w.events.push("[\"gear\",$all]")
+}
+
+// Journal and codex
+
+pub fn World.note(mut w: World, kind: str, text: str) {
+    w.journal.push(Entry { t: w.hero.t, kind: kind.clone(), text: text.clone() })
+}
+
+/// Notes something only the first time it happens.
+pub fn World.note_once(mut w: World, kind: str, text: str) {
+    for e in w.journal {
+        if e.kind == kind && e.text == text { return }
+    }
+    w.note(kind, text)
+}
+
+priv fn World.discovered(mut w: World, name: str) {
+    w.log("Codex: new entry - $name")
+    w.events.push("[\"codex\"]")
+}
+
+pub fn World.discover_enemy(mut w: World, def: u64) {
+    if w.met[def] { return }
+    w.met[def] = true
+    w.discovered(ENEMIES[def].name)
+}
+
+pub fn World.discover_item(mut w: World, item: u64) {
+    if w.found[item] { return }
+    w.found[item] = true
+    w.discovered(item_name(item))
+}
+
+pub fn World.discover_zone(mut w: World, zone: u64) {
+    if w.visited[zone] { return }
+    w.visited[zone] = true
+    w.discovered(ZONES[zone].name)
+}
+
+// Chat and story
+
+/// What a chat or story line can mention. An empty word falls back to a neutral phrase.
+pub struct Words {
+    pub ally: Option<u64> = .None
+    pub enemy: str = ""
+    pub item: str = ""
+    pub zone: str = ""
+    pub level: str = ""
+    pub killer: str = ""
+    pub quest: str = ""
+    pub job: str = ""
+}
+
+priv fn World.ambient_delay(mut w: World) -> f64 { 30000.0 + w.rng.unit() * 30000.0 }
+
+priv fn World.speak(mut w: World, channel: str, speaker: str, text: str) {
+    let who = quote(speaker)
+    let line = quote(text)
+    w.events.push("[\"chat\",\"$channel\",$who,$line]")
+}
+
+/// Maybe has an ally comment on `event`, within the chat cooldowns.
+pub fn World.chat(mut w: World, event: str, words: Words) {
+    let chance = 0.0
+    for i in 0..CHAT_CHANCES.len() {
+        if CHAT_CHANCES[i].event == event { chance = CHAT_CHANCES[i].chance }
+    }
+    if w.rng.unit() >= chance { return }
+    let able: Vec<u64> = []
+    if words.ally is .Some(a) {
+        able.push(a)
+    } else {
+        let ambient = event == "ambient"
+        for i in 0..w.allies.len() {
+            let fits = if ambient { !w.allies[i].grouped && ALLIES[i].zone == w.hero.zone } else { w.hero.party.contains(i) }
+            if fits && !w.allies[i].dead { able.push(i) }
+        }
+    }
+    if able.is_empty() { return }
+    let who = able[w.rng.below(able.len())]
+    let greeting = event == "ally_joined"
+    if !greeting && (w.now - w.chat_at < 6000.0 || w.now - w.allies[who].spoke_at < 20000.0) { return }
+    let lines: Vec<u64> = []
+    for i in 0..CHAT_LINES.len() {
+        if CHAT_LINES[i].event == event { lines.push(i) }
+    }
+    if lines.is_empty() { return }
+    let zone = if words.zone == "" { ZONES[w.hero.zone].name.clone() } else { words.zone.clone() }
+    let text = CHAT_LINES[lines[w.rng.below(lines.len())]].text
+        .replace("{leader}", w.hero.name).replace("{enemy}", words.enemy).replace("{item}", words.item)
+        .replace("{zone}", zone).replace("{level}", words.level)
+    w.chat_at = w.now
+    w.allies[who].spoke_at = w.now
+    let own = event == "ambient" || ((event == "ally_level_up" || event == "ally_died") && !w.allies[who].grouped)
+    w.speak(if own { "zone" } else { "party" }, ALLIES[who].name, text)
+}
+
+/// The narrator's line for `event`: usually one that suits the hero's trait, otherwise a neutral one.
+pub fn story_line(event: str, mood: str, name: str, words: Words, roll: f64) -> str {
+    let neutral: Vec<u64> = []
+    let own: Vec<u64> = []
+    for i in 0..STORY_LINES.len() {
+        if STORY_LINES[i].event == event {
+            if STORY_LINES[i].mood == "neutral" { neutral.push(i) } else if STORY_LINES[i].mood == mood { own.push(i) }
+        }
+    }
+    if neutral.is_empty() { return "" }
+    let line = if roll < 0.6 && !own.is_empty() {
+        own[pick_index(roll / 0.6, own.len())]
+    } else {
+        neutral[pick_index(roll, neutral.len())]
+    }
+    STORY_LINES[line].text
+        .replace("{name}", or(name, "The hero")).replace("{zone}", or(words.zone, "the wilds"))
+        .replace("{boss}", or(words.enemy, "the beast")).replace("{level}", or(words.level, "?"))
+        .replace("{item}", or(words.item, "a relic")).replace("{killer}", or(words.killer, "an unseen foe"))
+        .replace("{quest}", or(words.quest, "a task")).replace("{job}", or(words.job, "a new calling"))
+        .replace("{dungeon}", "the Hollowed Vault")
+}
+
+pub fn or(text: str, fallback: str) -> str { if text == "" { fallback.clone() } else { text.clone() } }
+
+/// Tells a story line unless one was just told. Boss, dungeon and death lines always play.
+pub fn World.tell(mut w: World, event: str, words: Words) -> bool {
+    let urgent = event == "death" || event.starts_with("boss_") || event.starts_with("dungeon_")
+    if !urgent && w.now - w.story_at < 4000.0 { return false }
+    let roll = w.rng.unit()
+    let line = story_line(event, TRAITS[w.hero.mood].id, w.hero.name, words, roll)
+    if line == "" { return false }
+    w.story_at = w.now
+    w.speak("story", "Narrator", line)
+    true
+}
+
+@derive(Copy, Eq)
+pub enum Beat { Engaged, Victory, Defeated, Fled }
+
+pub fn World.boss_beat(mut w: World, beat: Beat, name: str) {
+    match beat {
+        .Engaged => {
+            w.banner("BOSS - $name", "engaged")
+            w.note_once("boss", "Faced $name")
+            let _ = w.tell("boss_engaged", Words { enemy: name.clone() })
+        }
+        .Victory => {
+            w.banner("VICTORY - $name", "victory")
+            w.events.push("[\"slow\"]")
+            w.note("boss", "Defeated $name")
+            let _ = w.tell("boss_victory", Words { enemy: name.clone() })
+        }
+        .Defeated => {
+            w.banner("DEFEATED by $name", "defeated")
+            if w.tell("boss_defeated", Words { enemy: name.clone() }) { w.hush_death_until = w.now + 1500.0 }
+        }
+        .Fled => {
+            w.banner("Fled from $name", "fled")
+            w.note("boss", "Fled from $name")
+            let _ = w.tell("boss_fled", Words { enemy: name.clone() })
+        }
+    }
+}

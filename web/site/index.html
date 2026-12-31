@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI World Spectator</title>
+<meta name="description" content="A fantasy RPG that plays itself. Pick a job and watch.">
+<link rel="icon" href="assets/icons/sword_iron_icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="world" aria-label="The game world"></canvas>
+
+<main id="select">
+  <h1>Choose a job</h1>
+  <p>Your character plays itself. You just watch.</p>
+  <div id="cards"></div>
+  <p class="credits"><a href="assets/CREDITS.txt">Art and sound credits</a></p>
+</main>
+
+<div id="ui" hidden>
+  <nav id="controls" aria-label="Game controls">
+    <button data-speed="0">Pause</button>
+    <button data-speed="1">1x</button>
+    <button data-speed="2">2x</button>
+    <button data-speed="4">4x</button>
+    <button id="recenter">Recenter</button>
+    <button data-panel="sheet">Sheet (C)</button>
+    <button data-panel="codex">Codex (B)</button>
+    <button data-panel="journal">Journal (J)</button>
+    <button id="director">Director: On</button>
+    <button id="sound">Sound: On</button>
+    <button id="restart">New Character</button>
+  </nav>
+
+  <div id="left">
+    <section id="unit" class="wood">
+      <div class="bar hp"><i id="hp"></i><span id="hpText"></span></div>
+      <div id="who"></div>
+      <div class="bar xp"><i id="xp"></i><span id="xpText"></span></div>
+      <div class="bar res"><i id="res"></i><span id="resText"></span></div>
+      <div id="gear"></div>
+      <div class="row"><span id="gold"></span><span id="doing"></span></div>
+    </section>
+    <div id="party"></div>
+  </div>
+
+  <div id="middle">
+    <div id="quest" class="wood"></div>
+    <div id="target" class="wood" hidden>
+      <div id="targetName"></div>
+      <div class="bar hp"><i id="targetHp"></i><span id="targetText"></span></div>
+      <small id="targetDamage"></small>
+    </div>
+    <div id="boss" hidden><div class="bar hp"><i id="bossHp"></i><span id="bossName"></span><span id="bossText"></span></div></div>
+    <div id="banner"></div>
+  </div>
+
+  <div id="bottom">
+    <div id="chat" class="dark" role="log" aria-label="Chat"></div>
+    <div id="log" class="wood" role="log" aria-label="Activity"></div>
+  </div>
+  <div id="abilities"></div>
+  <div id="recap"></div>
+
+  <aside id="sheet" class="panel" hidden></aside>
+  <aside id="journal" class="panel" hidden></aside>
+  <aside id="codex" class="panel" hidden>
+    <div id="tabs"></div>
+    <div id="entries"></div>
+    <div id="entry"><canvas id="portrait" width="128" height="128"></canvas><div id="detail"></div></div>
+  </aside>
+</div>
+<div id="trouble" class="panel" hidden></div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

@@ -1,0 +1,290 @@
+/// Text for the panels: character sheet, codex, journal and the card shown when the hero dies.
+/// Markup is a small BBCode set (b, i, color, center) that the browser turns into elements.
+namespace aw
+
+const GOLD_TEXT: str = "d9a441"
+const DIM_TEXT: str = "8a7a65"
+pub const RARITY_HEX: [str; 4] = ["d1d1d1", "40c740", "408cf2", "ad52f2"]
+
+fn colored_item(i: u64) -> str {
+    let hex = RARITY_HEX[ITEMS[i].rarity].clone()
+    let name = item_name(i)
+    "[color=#$hex]$name[/color]"
+}
+
+fn header(title: str) -> str { "[b][color=#$GOLD_TEXT]$title[/color][/b]" }
+
+pub fn World.recap(w: World, killer: str, kills: i64) -> str {
+    let name = w.hero.name.clone()
+    let title = TRAITS[w.hero.mood].title.clone()
+    let level = w.hero.level
+    let zone = ZONES[w.hero.zone].name.clone()
+    let slayer = or(killer, "an unseen foe")
+    let time = clock(w.hero.t - w.hero.life_start)
+    let word = if kills == 1 { "kill" } else { "kills" }
+    let gold = w.hero.gold
+    let remark = TRAITS[w.hero.mood].remark.clone()
+    "[b]Fallen[/b]\n$name $title, level $level\nSlain by $slayer in $zone\nSurvived $time  -  $kills $word, $gold gold\n[i]$remark[/i]"
+}
+
+pub fn World.sheet(w: World) -> str {
+    let l: Vec<str> = []
+    let name = w.hero.name.clone()
+    let title = TRAITS[w.hero.mood].title.clone()
+    let job = JOBS[w.hero.job].name.clone()
+    let zone = ZONES[w.hero.zone].name.clone()
+    let level = w.hero.level
+    l.push("[b]$name $title[/b]")
+    l.push("[b]Level $level $job[/b] - $zone")
+    let base = starting_xp(level)
+    let next = next_threshold(level)
+    let have = w.hero.xp - base
+    let need = next - base
+    l.push(if next < 0 { "XP: MAX" } else { "XP: $have / $need" })
+    l.push("")
+    l.push(header("Stats"))
+    let s = w.hero.stats
+    let crit = round(s.crit * 100.0)
+    let primary = round(s.primary)
+    let stat = if JOBS[w.hero.job].primary == "strength" { "Strength" } else { "Intellect" }
+    l.push("HP: ${w.hero.hp} / ${s.max_hp}")
+    l.push("Damage: ${s.damage_min} - ${s.damage_max}")
+    l.push("Armor: ${s.armor}")
+    l.push("Crit chance: $crit%")
+    l.push("$stat: $primary (+$primary% damage)")
+    l.push("")
+    l.push(header("Equipment"))
+    for slot in 0..SLOTS {
+        let label = SLOT_LABELS[slot].clone()
+        let i = w.hero.gear[slot]
+        if i < ITEMS.len() {
+            let item = colored_item(i)
+            let stats = describe_stats(i)
+            l.push("$label: $item ($stats)")
+        } else {
+            l.push("$label: [color=#$DIM_TEXT]empty[/color]")
+        }
+    }
+    l.push("")
+    l.push(header("Jobs"))
+    let levels = w.job_levels()
+    for i in 0..JOB_COUNT {
+        let job = JOBS[i].name.clone()
+        let at = if levels[i] == 0 { "-" } else { "${levels[i]}" }
+        let mark = if i == w.hero.job { " (active)" } else { "" }
+        l.push("$job: $at$mark")
+    }
+    l.push("")
+    l.push(header("Progress"))
+    l.push("Gold: ${w.hero.gold}")
+    let quest = or(w.quest_text(), "none active")
+    l.push("Quest: $quest")
+    let done: u64 = 0
+    for d in w.hero.done {
+        if d { done += 1 }
+    }
+    l.push("Quests completed: $done")
+    l.push("Dungeons cleared: ${w.run.cleared}")
+    l.push("")
+    l.push(header("Session"))
+    let kills: i64 = 0
+    for k in w.hero.kills { kills += k }
+    l.push("Kills: $kills")
+    let top = top_kills(w.hero.kills)
+    if top != "" { l.push("Top: $top") }
+    l.push("Deaths: ${w.hero.deaths}")
+    l.push("Damage dealt: ${w.hero.dealt}")
+    l.push("Damage taken: ${w.hero.taken}")
+    l.push("Gold earned: ${w.hero.earned}")
+    let time = clock(w.hero.t)
+    l.push("Time played: $time")
+    std.text.join(l, "\n")
+}
+
+/// "Wolf x12, Bandit x4": the three most-killed enemies, ties by name.
+pub fn top_kills(kills: Vec<i64>) -> str {
+    let order: Vec<u64> = []
+    for i in 0..kills.len() {
+        if kills[i] > 0 { order.push(i) }
+    }
+    order.sort_by { a, b =>
+        if kills[a] == kills[b] { std.text.cmp(ENEMIES[a].name, ENEMIES[b].name) } else { kills[b].cmp(kills[a]) }
+    }
+    let top: Vec<str> = []
+    for i in order {
+        if top.len() < 3 {
+            let name = ENEMIES[i].name.clone()
+            top.push("$name x${kills[i]}")
+        }
+    }
+    std.text.join(top, ", ")
+}
+
+pub fn World.quest_text(w: World) -> str {
+    let .Some(q) = w.hero.quest else { return "" }
+    let name = QUESTS[q].name.clone()
+    "$name (${w.hero.progress}/${QUESTS[q].count})"
+}
+
+pub fn World.journal_text(w: World) -> str {
+    let name = w.hero.name.clone()
+    let title = TRAITS[w.hero.mood].title.clone()
+    let blurb = TRAITS[w.hero.mood].blurb.clone()
+    let l: Vec<str> = ["[b]Journal[/b]", "[i]$name $title - $blurb[/i]", ""]
+    let n = w.journal.len()
+    for k in 1..=n {
+        let time = clock(w.journal[n - k].t)
+        let text = w.journal[n - k].text.clone()
+        l.push("[color=#9a8f7a]$time[/color]  $text")
+    }
+    std.text.join(l, "\n")
+}
+
+// Codex
+
+pub fn zone_enemies(zone: u64) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    for i in 0..ENEMIES.len() {
+        if ENEMIES[i].zone == zone { ids.push(i) }
+    }
+    ids.sort_by { a, b => ENEMIES[a].max_hp.cmp(ENEMIES[b].max_hp) }
+    ids
+}
+
+/// The entries of a codex tab (0 bestiary, 1 items, 2 zones) in display order.
+pub fn codex_order(tab: u64) -> Vec<u64> {
+    let ids: Vec<u64> = []
+    match tab {
+        0 => {
+            for z in 0..ZONES.len() {
+                for i in zone_enemies(z) { ids.push(i) }
+            }
+        }
+        1 => {
+            for i in 0..ITEMS.len() { ids.push(i) }
+            ids.sort_by { a, b =>
+                if ITEMS[a].slot != ITEMS[b].slot {
+                    ITEMS[a].slot.cmp(ITEMS[b].slot)
+                } else if ITEMS[a].level_req != ITEMS[b].level_req {
+                    ITEMS[a].level_req.cmp(ITEMS[b].level_req)
+                } else {
+                    std.text.cmp(ITEMS[a].id, ITEMS[b].id)
+                }
+            }
+        }
+        _ => {
+            for z in 0..ZONES.len() { ids.push(z) }
+        }
+    }
+    ids
+}
+
+/// A tab as JSON: what is found out of the total, and each entry's index and name.
+pub fn World.codex_list(w: World, tab: u64) -> str {
+    let rows: Vec<str> = []
+    let known: u64 = 0
+    let order = codex_order(tab)
+    for i in order {
+        let open = match tab {
+            0 => w.met[i],
+            1 => w.found[i],
+            _ => w.visited[i],
+        }
+        let name = match tab {
+            0 => ENEMIES[i].name.clone(),
+            1 => item_name(i),
+            _ => ZONES[i].name.clone(),
+        }
+        if open { known += 1 }
+        let label = quote(if open { name } else { "???" })
+        rows.push("[$i,$label]")
+    }
+    let all = std.text.join(rows, ",")
+    "[$known,${order.len()},[$all]]"
+}
+
+pub fn World.codex_entry(w: World, tab: u64, i: u64) -> str {
+    match tab {
+        0 => if i < ENEMIES.len() { w.enemy_entry(i) } else { "" },
+        1 => if i < ITEMS.len() { w.item_entry(i) } else { "" },
+        _ => if i < ZONES.len() { w.zone_entry(i) } else { "" },
+    }
+}
+
+fn undiscovered() -> str { "[color=#$DIM_TEXT]Not yet discovered.[/color]" }
+
+fn World.enemy_entry(w: World, i: u64) -> str {
+    let zone = ZONES[ENEMIES[i].zone].name.clone()
+    let hidden = undiscovered()
+    if !w.met[i] { return if w.visited[ENEMIES[i].zone] { "$hidden\nLurks somewhere in $zone." } else { hidden } }
+    let name = ENEMIES[i].name.clone()
+    let boss = if is_boss(i) { "  [color=#$GOLD_TEXT]Boss[/color]" } else { "" }
+    let l: Vec<str> = ["[b]$name[/b]$boss", "Zone: $zone", "HP: ${ENEMIES[i].max_hp}"]
+    l.push("Damage: ${ENEMIES[i].attack_min} - ${ENEMIES[i].attack_max}")
+    let kills = w.hero.kills[i]
+    if kills > 0 {
+        l.push("XP: ${ENEMIES[i].xp_reward}")
+        l.push("Gold: ${ENEMIES[i].gold_min} - ${ENEMIES[i].gold_max}")
+        l.push("Kills: $kills")
+        if is_boss(i) {
+            let drop = colored_item(item_index(ENEMIES[i].drop))
+            l.push("Drops: $drop")
+        } else {
+            l.push("Drops: possible gear up to level ${ENEMIES[i].loot_level}")
+        }
+    }
+    std.text.join(l, "\n")
+}
+
+fn World.item_entry(w: World, i: u64) -> str {
+    let slot = SLOT_LABELS[ITEMS[i].slot].clone()
+    let hidden = undiscovered()
+    if !w.found[i] { return "$hidden\n$slot" }
+    let name = colored_item(i)
+    let rarity = RARITY_NAMES[ITEMS[i].rarity].clone()
+    let l: Vec<str> = ["[b]$name[/b]", "$slot - $rarity - Level ${ITEMS[i].level_req}"]
+    l.push(if ITEMS[i].slot >= SLOTS { "Heals ${ITEMS[i].heal} HP" } else { describe_stats(i) })
+    let bonus: Vec<str> = []
+    let lowest: i64 = 0
+    let level = ITEMS[i].level_req
+    for e in 0..ENEMIES.len() {
+        let foe = ENEMIES[e].name.clone()
+        if ENEMIES[e].drop == ITEMS[i].id {
+            l.push("Guaranteed drop: $foe")
+        } else if is_boss(e) && ITEMS[i].rarity == EPIC && ENEMIES[e].loot_level >= level
+            && ZONES[ENEMIES[e].zone].instanced == ITEMS[i].dungeon {
+            bonus.push(foe.clone())
+        }
+        if ENEMIES[e].loot_level >= level && (lowest == 0 || ENEMIES[e].loot_level < lowest) { lowest = ENEMIES[e].loot_level }
+    }
+    for q in 0..QUESTS.len() {
+        let quest = QUESTS[q].name.clone()
+        if QUESTS[q].reward == ITEMS[i].id { l.push("Quest reward: $quest") }
+    }
+    if !bonus.is_empty() {
+        let all = std.text.join(bonus, ", ")
+        l.push("Bonus drop from bosses: $all")
+    }
+    if rarity_weight(ITEMS[i].rarity) > 0 && lowest > 0 { l.push("Random drops from level $lowest enemies") }
+    std.text.join(l, "\n")
+}
+
+fn World.zone_entry(w: World, z: u64) -> str {
+    if !w.visited[z] { return undiscovered() }
+    let name = ZONES[z].name.clone()
+    let low = ZONES[z].min_level
+    let high = if z + 1 < TRAVEL_ZONES { max_i(low, ZONES[z + 1].min_level - 1) } else { MAX_LEVEL }
+    let l: Vec<str> = ["[b]$name[/b]", "Levels $low - $high", "Enemies:"]
+    let known: u64 = 0
+    let boss = ""
+    let roster = zone_enemies(z)
+    for e in roster {
+        let foe = if w.met[e] { ENEMIES[e].name.clone() } else { "???" }
+        if w.met[e] { known += 1 }
+        if is_boss(e) { boss = foe.clone() }
+        l.push("  - $foe")
+    }
+    if boss != "" { l.push("Boss: $boss") }
+    l.push("Discovered: $known/${roster.len()}")
+    std.text.join(l, "\n")
+}

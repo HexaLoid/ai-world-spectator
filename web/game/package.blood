@@ -1,0 +1,10 @@
+/// The game rules and simulation of AI World Spectator, compiled to WebAssembly for the browser.
+Package {
+    name: "spectator"
+    version: "0.1.0"
+    src: "."
+    entry: "aw.root"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["aw_*"] }
+}
