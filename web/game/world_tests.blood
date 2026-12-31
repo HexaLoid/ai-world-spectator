@@ -1,0 +1,250 @@
+/// The simulation as a whole: scripted moments, then long unattended runs.
+namespace aw.world_tests
+
+fn def_of(id: str) -> u64 {
+    for i in 0..aw.ENEMIES.len() {
+        if aw.ENEMIES[i].id == id { return i }
+    }
+    999
+}
+
+fn heard(w: aw.World, text: str) -> bool {
+    for e in w.events {
+        if e.contains(text) { return true }
+    }
+    false
+}
+
+/// A world with no enemies or free adventurers, for scripted scenes.
+fn stage(job: u64) -> aw.World {
+    let w = aw.World.new(11, job, 0)
+    w.enemies.clear()
+    for i in 0..w.spawn_at.len() { w.spawn_at[i] = aw.NEVER }
+    w.events.clear()
+    w
+}
+
+fn grow(mut w: aw.World, level: i64) { w.gain_xp(aw.starting_xp(level) - w.hero.xp) }
+
+test "a new world is ready to watch" {
+    let w = aw.World.new(3, 0, 0)
+    assert w.hero.job == 0 && w.hero.hp == 60 && w.hero.party.len() == 2
+    assert w.enemies.len() == 18 && w.allies.len() == 6
+    assert w.visited[0] && w.journal.len() == 2
+    let again = aw.World.new(3, 0, 0)
+    assert w.hero.name == again.hero.name
+}
+
+test "the hero takes the first quest at the board" {
+    let w = stage(0)
+    for _ in 0..600 { w.step(0.0166667) }
+    assert w.hero.quest == .Some(0)
+    assert heard(w, "Accepted quest: Cull the Wolves (0/3 Wolf)")
+}
+
+test "kills advance the quest and turning it in unlocks the next" {
+    let w = stage(0)
+    w.visit_board()
+    assert w.hero.quest == .Some(0)
+    let bandit = def_of("bandit")
+    w.hero_kill(bandit)
+    assert w.hero.progress == 0
+    for _ in 0..3 { w.hero_kill(def_of("wolf")) }
+    assert w.hero.progress == 3
+    w.visit_board()
+    assert w.hero.done[0] && w.hero.quest == .Some(1)
+}
+
+test "quests wait for their chain and start over when all are done" {
+    let w = stage(0)
+    grow(mut w, 10)
+    w.hero.done[0] = true
+    w.hero.done[1] = true
+    w.hero.last_offered = 1
+    assert w.next_quest() == .Some(2)
+    w.hero.done[2] = true
+    w.hero.last_offered = 3
+    assert w.next_quest() == .Some(3)
+    for q in 0..w.hero.done.len() { w.hero.done[q] = true }
+    w.hero.last_offered = aw.QUESTS.len() - 1
+    assert w.next_quest() == .Some(0)
+}
+
+test "only the hero's own kills count for the hero" {
+    let w = stage(0)
+    w.add_enemy(def_of("wolf"), aw.V2.new(100.0, 0.0), .None, false, false)
+    w.hit_enemy(0, 500, .Ally(0), false)
+    assert w.hero.xp == 0 && w.hero.kills[def_of("wolf")] == 0 && w.allies[0].xp == 20
+    w.add_enemy(def_of("wolf"), aw.V2.new(100.0, 0.0), .None, false, false)
+    w.hit_enemy(1, 500, .Hero, false)
+    assert w.hero.xp == 20 && w.hero.kills[def_of("wolf")] == 1 && w.hero.dealt == 18
+    assert w.drops.len() == 4
+}
+
+test "a boss pays its guaranteed drop and five times the gold" {
+    let w = stage(0)
+    let lord = def_of("crypt_lord")
+    w.add_enemy(lord, aw.V2.new(100.0, 0.0), .None, false, false)
+    w.hit_enemy(0, 5000, .Hero, true)
+    let gold: i64 = 0
+    let sword = false
+    for d in w.drops {
+        gold += d.gold
+        sword = sword || d.item == aw.item_index("warlords_greatsword")
+    }
+    assert sword && gold >= 5 && gold <= 15 && gold % 5 == 0
+    assert heard(w, "VICTORY - Crypt Lord")
+}
+
+test "gear: upgrades are worn, the rest is explained" {
+    let w = stage(0)
+    w.acquire(aw.item_index("iron_sword"))
+    assert w.hero.stats.damage_max == 15 && heard(w, "Equipped Iron Sword (+7 damage)")
+    w.acquire(aw.item_index("rusty_sword"))
+    assert heard(w, "Found Rusty Sword - current gear is better")
+    w.acquire(aw.item_index("frostbrand"))
+    assert heard(w, "Received Frostbrand - needs level 8") && w.hero.gear[0] == aw.item_index("iron_sword")
+    w.hero.hp = 10
+    w.acquire(aw.item_index("health_potion"))
+    assert w.hero.hp == 30
+}
+
+test "the hero dies, is mourned and comes back" {
+    let w = stage(0)
+    w.add_enemy(def_of("crypt_lord"), aw.V2.new(10.0, 0.0), .None, false, false)
+    w.hit_hero(9999, 0)
+    assert w.hero.dead && w.hero.deaths == 1 && heard(w, "Slain by Crypt Lord")
+    w.enemies[0].gone = true
+    for _ in 0..130 { w.step(0.0166667) }
+    assert !w.hero.dead && w.hero.hp == w.hero.stats.max_hp && w.hero.zone == 0
+}
+
+test "every job uses each of its abilities" {
+    for job in 0..aw.JOBS.len() {
+        let w = stage(job)
+        grow(mut w, 6)
+        let used: Vec<bool> = Vec.filled(aw.ABILITIES.len(), false)
+        for n in 0..12000 {
+            if w.enemies.is_empty() { w.add_enemy(def_of("bog_bandit"), w.hero.pos.plus(aw.V2.new(120.0, 0.0)), .None, false, false) }
+            if n % 900 == 0 { w.hero.hp = 12 }
+            w.step(0.0166667)
+            for a in 0..used.len() {
+                if w.hero.ready_at[a] > 0.0 { used[a] = true }
+            }
+        }
+        for a in aw.abilities_of(job) { assert used[a] }
+    }
+}
+
+test "changing job keeps each job's level and gear" {
+    let w = stage(0)
+    grow(mut w, 10)
+    assert w.hero.wants_job && w.hero.mastered[0]
+    w.acquire(aw.item_index("glacier_plate"))
+    w.acquire(aw.item_index("tempered_sword"))
+    w.change_job(1)
+    assert w.hero.level == 8 && w.hero.gear[3] == aw.NO_ITEM && w.hero.gear[0] == aw.item_index("tempered_sword")
+    w.change_job(0)
+    assert w.hero.level == 10 && w.hero.gear[3] == aw.item_index("glacier_plate")
+}
+
+test "the vault: a party of five enters, clears it and goes home" {
+    let w = stage(0)
+    grow(mut w, 9)
+    w.hero.pos = aw.V2.new(4280.0, 120.0)
+    w.hero.zone = aw.CRYPT
+    w.start_run()
+    assert w.run.active && w.hero.party.len() == 4 && w.enemies.len() == 10
+    for i in w.hero.party { assert w.allies[i].level == 8 }
+    let king: u64 = 0
+    for e in 0..w.enemies.len() {
+        if w.enemies[e].final_boss { king = e }
+    }
+    w.hit_enemy(king, 99999, .Hero, false)
+    assert w.run.clear_in > 0.0 && heard(w, "dungeon cleared")
+    for _ in 0..420 { w.step(0.0166667) }
+    assert !w.run.active && w.run.cleared == 1 && w.hero.party.len() == 2 && w.hero.zone == aw.CRYPT
+    assert w.hero.gate_ready_at > w.hero.t
+}
+
+test "the Hollow King warns before he strikes and calls for help" {
+    let w = stage(0)
+    grow(mut w, 9)
+    w.hero.pos = aw.V2.new(4280.0, 120.0)
+    w.start_run()
+    w.enemies.retain { e => e.final_boss }
+    let hero_at = w.enemies[0].pos.plus(aw.V2.new(100.0, 0.0))
+    for _ in 0..700 {
+        w.hero.pos = hero_at
+        w.hero.hp = w.hero.stats.max_hp
+        w.step(0.0166667)
+    }
+    assert heard(w, "HOLLOW KING WINDS UP!")
+    let half = w.enemies[0].hp - aw.ENEMIES[w.enemies[0].def].max_hp / 2
+    w.hit_enemy(0, half, .Hero, false)
+    w.step(0.0166667)
+    assert w.enemies.len() == 3
+}
+
+test "story lines fill every blank" {
+    for i in 0..aw.STORY_LINES.len() {
+        for roll in [0.1f64, 0.5, 0.9] {
+            let line = aw.story_line(aw.STORY_LINES[i].event, aw.STORY_LINES[i].mood, "Lyra", aw.Words {}, roll)
+            assert line != "" && !line.contains("{")
+        }
+    }
+    assert aw.story_line("nope", "steady", "Lyra", aw.Words {}, 0.1) == ""
+}
+
+test "every codex page reads well, found or not" {
+    let w = stage(0)
+    assert w.codex_entry(0, def_of("dire_wolf")).contains("Not yet discovered.")
+    for i in 0..aw.ENEMIES.len() {
+        w.met[i] = true
+        w.hero.kills[i] = 2
+        assert w.codex_entry(0, i).contains("Kills: 2")
+    }
+    for i in 0..aw.ITEMS.len() {
+        w.found[i] = true
+        assert w.codex_entry(1, i).contains("Level")
+    }
+    for z in 0..aw.ZONES.len() { w.visited[z] = true }
+    assert w.codex_entry(2, 0).contains("Levels 1 - 1")
+    assert w.codex_entry(2, 2).contains("Boss: Crypt Lord") && w.codex_entry(2, aw.VAULT).contains("Levels 8 - 10")
+    assert w.codex_entry(1, aw.item_index("hollow_crown")).contains("Guaranteed drop: Hollow King")
+    assert aw.top_kills([2, 0, 9, 2]) == "Bandit x9, Bandit Captain x2, Wolf x2"
+    assert w.sheet().contains("Warrior: 1 (active)")
+}
+
+fn sound(w: aw.World) -> bool {
+    let h = w.hero.pos
+    if !(h.x >= -381.0 && h.x <= 12751.0 && h.y >= -281.0 && h.y <= 281.0) { return false }
+    if w.hero.hp > w.hero.stats.max_hp || w.hero.hp < 0 || (w.hero.hp == 0 && !w.hero.dead) { return false }
+    if w.hero.level < 1 || w.hero.level > 10 || w.hero.party.len() > 4 { return false }
+    for a in w.allies {
+        if a.hp > a.max_hp || (a.hp <= 0 && !a.dead) || a.level > 10 { return false }
+    }
+    w.enemies.len() < 40 && w.drops.len() < 200
+}
+
+/// Plays `minutes` of game time and checks the world stays sound.
+fn play(seed: u64, job: u64, minutes: u64) -> aw.World {
+    let w = aw.World.new(seed, job, seed % aw.TRAITS.len())
+    for _ in 0..(minutes * 60) {
+        for _ in 0..60 { w.step(0.0166667) }
+        w.events.clear()
+        assert sound(w)
+    }
+    w
+}
+
+test "twelve unattended minutes make progress in every job" {
+    for job in 0..aw.JOBS.len() {
+        let w = play(100 + job, job, 12)
+        let quests: u64 = 0
+        for d in w.hero.done {
+            if d { quests += 1 }
+        }
+        assert w.hero.level >= 3 && quests >= 1 && w.visited[1]
+    }
+}

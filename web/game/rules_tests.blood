@@ -1,0 +1,245 @@
+/// The Godot suites for the pure rules (tests/suite_*.gd), ported with the same cases.
+namespace aw.rules_tests
+
+fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) < 0.0001 }
+fn job(id: str) -> u64 {
+    for i in 0..aw.JOBS.len() {
+        if aw.JOBS[i].id == id { return i }
+    }
+    99
+}
+fn at(hp: f64, aggro: bool, reach: bool) -> aw.Situation { aw.Situation { hp, in_aggro: aggro, in_reach: reach } }
+fn gear(a: str, b: str) -> [u64; 6] {
+    let g = aw.NO_GEAR
+    for id in [a.clone(), b.clone()] {
+        let i = aw.item_index(id)
+        if i < aw.ITEMS.len() { g[aw.ITEMS[i].slot] = i }
+    }
+    g
+}
+
+test "health decides between fleeing, resting and fighting" {
+    assert aw.decide(at(0.09, true, true)) == .Flee
+    assert aw.decide(at(0.09, false, false)) == .Rest
+    assert aw.decide(at(0.11, true, true)) == .Combat
+    assert aw.decide(at(0.11, true, false)) == .Chase
+    assert aw.decide(at(0.2, false, false)) == .Rest
+    assert aw.decide(at(0.31, false, false)) == .Wander
+    assert aw.decide(at(1.0, true, true)) == .Combat
+}
+
+test "traits move the thresholds" {
+    let cautious = aw.TRAITS[1].flee_hp
+    let reckless = aw.TRAITS[2].flee_hp
+    assert aw.TRAITS[1].id == "cautious" && aw.TRAITS[2].id == "reckless"
+    assert cautious > 0.1 && reckless < 0.1
+    assert aw.decide(at(0.13, true, true)) == .Combat
+    assert aw.decide(aw.Situation { flee_hp: cautious, ..at(0.13, true, true) }) == .Flee
+    assert aw.decide(aw.Situation { flee_hp: reckless, ..at(0.08, true, true) }) == .Combat
+    assert aw.decide(aw.Situation { flee_hp: reckless, ..at(0.06, true, true) }) == .Flee
+}
+
+test "errands rank below a fight in reach and above a chase" {
+    let idle = at(1.0, false, false)
+    let chase = at(1.0, true, false)
+    let fight = at(1.0, true, true)
+    let hurt = at(0.05, true, true)
+    assert aw.decide(aw.Situation { quest: true, ..chase }) == .Quest
+    assert aw.decide(aw.Situation { job_change: true, ..idle }) == .JobChange
+    assert aw.decide(aw.Situation { job_change: true, ..chase }) == .JobChange
+    assert aw.decide(aw.Situation { job_change: true, ..fight }) == .Combat
+    assert aw.decide(aw.Situation { job_change: true, ..hurt }) == .Flee
+    assert aw.decide(aw.Situation { job_change: true, quest: true, ..idle }) == .Quest
+    assert aw.decide(aw.Situation { gate: true, ..chase }) == .DungeonEnter
+    assert aw.decide(aw.Situation { gate: true, ..fight }) == .Combat
+    assert aw.decide(aw.Situation { gate: true, job_change: true, ..idle }) == .JobChange
+    assert aw.decide(aw.Situation { in_dungeon: true, ..idle }) == .DungeonAdvance
+    assert aw.decide(aw.Situation { in_dungeon: true, ..chase }) == .Chase
+    assert aw.decide(aw.Situation { in_dungeon: true, item: true, ..idle }) == .Loot
+    assert aw.decide(aw.Situation { in_dungeon: true, travel: true, ..idle }) == .DungeonAdvance
+    assert aw.reason(.Rest, 0.28, "", "") == "HP low (28%) - resting to recover"
+}
+
+test "leveling" {
+    assert aw.XP_THRESHOLDS.len() == 9
+    for i in 1..aw.XP_THRESHOLDS.len() { assert aw.XP_THRESHOLDS[i] > aw.XP_THRESHOLDS[i - 1] }
+    assert aw.apply_xp(1, 0, 99).level == 1
+    let first = aw.apply_xp(1, 0, 100)
+    assert first.level == 2 && first.gained == 1
+    let cap = aw.XP_THRESHOLDS[8]
+    let top = aw.apply_xp(1, 0, cap)
+    assert top.level == 10 && top.gained == 9
+    let capped = aw.apply_xp(10, cap, 5000)
+    assert capped.level == 10 && capped.gained == 0
+    assert aw.next_threshold(1) == 100 && aw.next_threshold(9) == cap
+    assert aw.next_threshold(10) == -1 && aw.next_threshold(0) == -1
+    assert aw.starting_xp(1) == 0 && aw.starting_xp(2) == 100 && aw.starting_xp(8) == aw.XP_THRESHOLDS[6]
+}
+
+test "derived stats" {
+    let warrior = job("warrior")
+    let mage = job("mage")
+    let bare = aw.derive_stats(60, 4, 8, aw.NO_GEAR, warrior)
+    assert bare.max_hp == 60 && bare.damage_min == 4 && bare.damage_max == 8 && bare.armor == 0
+    let geared = aw.derive_stats(60, 4, 8, gear("steel_sword", "iron_helm"), warrior)
+    assert geared.damage_min == 15 && geared.damage_max == 19
+    assert geared.max_hp == 70 && geared.armor == 2
+    assert aw.derive_stats(60, 4, 8, gear("steel_sword", ""), mage).damage_min == 15
+    assert aw.derive_stats(60, 4, 8, gear("arcane_staff", ""), mage).damage_min == 13
+    assert near(aw.derive_stats(60, 4, 8, gear("lucky_charm", "ring_of_fortune"), warrior).crit, 0.17)
+    assert near(aw.derive_stats(60, 4, 8, aw.NO_GEAR, job("thief")).crit, 0.10)
+    let plain = aw.derive_stats(60, 4, 8, aw.NO_GEAR, mage)
+    assert plain.max_hp == 85 && plain.armor == 5
+    assert aw.mitigate(10, 0) == 10 && aw.mitigate(10, 25) == 5
+    assert aw.mitigate(1, 100) == 1 && aw.mitigate(0, 50) == 0
+}
+
+test "equip decisions" {
+    let warrior = job("warrior")
+    let mage = job("mage")
+    let rusty = aw.item_index("rusty_sword")
+    let iron = aw.item_index("iron_sword")
+    let staff = aw.item_index("arcane_staff")
+    let steel = aw.item_index("steel_sword")
+    assert aw.is_upgrade(aw.NO_ITEM, rusty, warrior, 1)
+    assert aw.is_upgrade(rusty, iron, warrior, 1)
+    assert !aw.is_upgrade(iron, rusty, warrior, 1) && !aw.is_upgrade(iron, iron, warrior, 1)
+    assert !aw.is_upgrade(iron, steel, warrior, 2) && aw.is_upgrade(iron, steel, warrior, 3)
+    assert aw.is_upgrade(steel, staff, mage, 3) && !aw.is_upgrade(steel, staff, warrior, 3)
+    assert !aw.is_upgrade(aw.NO_ITEM, aw.item_index("health_potion"), warrior, 5)
+    assert !aw.is_upgrade(aw.NO_ITEM, aw.NO_ITEM, warrior, 5)
+    assert aw.item_name(iron) == "Iron Sword"
+    assert aw.describe_stats(steel) == "+11 damage, +2 STR"
+    assert aw.describe_stats(aw.item_index("silver_necklace")) == "+10 HP, +6% crit"
+}
+
+test "random drops suit the zone and never include epics" {
+    let rng = std.rand.seeded(7)
+    for _ in 0..3000 {
+        let i = aw.roll_drop(mut rng, 2)
+        assert aw.ITEMS[i].level_req <= 2 && aw.ITEMS[i].rarity < aw.EPIC
+    }
+    let bonus: u64 = 0
+    let own = aw.item_index("hollow_crown")
+    for _ in 0..4000 {
+        let i = aw.roll_boss_bonus(mut rng, 10, own, true)
+        if i != aw.NO_ITEM {
+            bonus += 1
+            assert i != own && aw.ITEMS[i].dungeon && aw.ITEMS[i].rarity == aw.EPIC
+        }
+    }
+    assert bonus > 1200 && bonus < 1600
+}
+
+test "job switching" {
+    let w = job("warrior")
+    let only: [i64; 7] = [10, 0, 0, 0, 0, 0, 0]
+    assert w == 0
+    assert aw.catch_up_level([0, 0, 0, 0, 0, 0, 0]) == 1 && aw.catch_up_level(only) == 8
+    assert aw.catch_up_level([2, 0, 0, 0, 0, 0, 0]) == 1 && aw.catch_up_level([3, 0, 6, 0, 0, 0, 0]) == 4
+    let kept = aw.inherit_gear(gear("rusty_sword", "glacier_plate"), 8)
+    assert kept[0] == aw.item_index("rusty_sword") && kept[3] == aw.NO_ITEM
+    assert aw.switch_due(0, [10, 10, 4, 1, 10, 10, 10], .Cap) && !aw.switch_due(0, [10, 10, 10, 10, 10, 10, 10], .Cap)
+    assert !aw.switch_due(0, [9, 1, 1, 1, 1, 1, 1], .Cap)
+    assert aw.switch_due(0, [10, 8, 10, 10, 10, 10, 10], .Loop) && !aw.switch_due(0, [10, 9, 9, 9, 9, 9, 9], .Loop)
+    assert aw.pick_next_job(0, only, "steady", 0.0) == .Some(1) && aw.pick_next_job(0, only, "steady", 0.999) == .Some(6)
+    assert aw.pick_next_job(0, [10, 10, 10, 10, 10, 10, 10], "steady", 0.5) is .None
+    assert aw.pick_next_job(0, [10, 10, 4, 10, 10, 10, 10], "steady", 0.5) == .Some(2)
+    assert aw.pick_next_job(2, [10, 10, 4, 10, 10, 10, 10], "steady", 0.5) is .None
+}
+
+test "traits nudge the next job" {
+    let healer = job("white_mage")
+    let levels: [i64; 7] = [10, 1, 1, 1, 2, 1, 1]
+    assert healer == 4 && job("black_belt") == 1 && job("thief") == 2
+    assert aw.pick_next_job(0, levels, "steady", 0.0) == .Some(1)
+    assert aw.pick_next_job(0, levels, "cautious", 0.0) == .Some(4)
+    levels[4] = 5
+    assert aw.pick_next_job(0, levels, "cautious", 0.0) == .Some(1)
+    assert aw.pick_next_job(0, [10, 2, 10, 10, 1, 10, 10], "steady", 0.0) == .Some(4)
+    assert aw.pick_next_job(0, [10, 2, 10, 10, 1, 10, 10], "reckless", 0.0) == .Some(1)
+    assert aw.pick_next_job(0, [10, 1, 3, 10, 10, 10, 10], "greedy", 0.0) == .Some(2)
+    assert aw.pick_next_job(0, [10, 1, 4, 10, 10, 10, 10], "greedy", 0.0) == .Some(1)
+    assert aw.pick_next_job(0, [10, 0, 9, 0, 0, 0, 0], "explorer", 0.0) == .Some(1)
+    assert aw.pick_next_job(0, [10, 0, 0, 0, 0, 0, 0], "explorer", 0.999) == .Some(6)
+}
+
+test "dungeon parties" {
+    let pool: Vec<str> = ["tank", "healer", "melee", "melee", "magic", "melee"]
+    let nobody: Vec<str> = []
+    assert aw.missing_members("melee", nobody, pool, 5) == [0, 1, 2, 3]
+    assert aw.missing_members("tank", nobody, pool, 5) == [1, 2, 3, 4]
+    assert aw.missing_members("healer", nobody, pool, 5) == [0, 2, 3, 4]
+    assert aw.missing_members("magic", ["tank", "healer"], pool, 5) == [2, 3]
+    assert aw.missing_members("magic", ["melee", "melee"], pool, 5) == [0, 1]
+    assert aw.missing_members("melee", nobody, ["tank", "melee", "melee"], 5) == [0, 1, 2]
+    assert aw.missing_members("melee", ["melee", "melee", "melee", "melee"], pool, 5).is_empty()
+    assert aw.missing_members("melee", nobody, nobody, 5).is_empty()
+    assert aw.missing_members("melee", nobody, pool, 3).len() == 2
+}
+
+test "threat" {
+    let hit = aw.Threat { dist: 40.0, tank: false }
+    let none: Vec<aw.Threat> = []
+    assert aw.pick_target(none, 120.0) is .None
+    assert aw.pick_target([aw.Threat { dist: 80.0, tank: false }, hit], 120.0) == .Some(1)
+    assert aw.pick_target([hit, aw.Threat { dist: 120.0, tank: true }], 120.0) == .Some(1)
+    assert aw.pick_target([hit, aw.Threat { dist: 130.0, tank: true }], 120.0) == .Some(0)
+    assert aw.pick_target([aw.Threat { dist: 100.0, tank: true }, aw.Threat { dist: 60.0, tank: true }], 120.0) == .Some(1)
+}
+
+test "healing picks the member in most need" {
+    let a = aw.Health { hp: 50, max_hp: 100 }
+    let b = aw.Health { hp: 20, max_hp: 100 }
+    let dead = aw.Health { hp: 0, max_hp: 100 }
+    assert aw.pick_heal([a, b, dead], 0.65) == .Some(1)
+    assert aw.pick_heal([aw.Health { hp: 65, max_hp: 100 }], 0.65) is .None
+    assert aw.heal_amount(100, 0.2) == 20 && aw.heal_amount(1, 0.1) == 1
+}
+
+test "boss mechanics" {
+    assert aw.heavy_damage(50) == 125 && aw.heavy_damage(0) == 0
+    assert !aw.add_phase_due(1000, 1800, false) && aw.add_phase_due(900, 1800, false)
+    assert !aw.add_phase_due(100, 1800, true) && !aw.add_phase_due(0, 1800, false)
+}
+
+test "zones form one loop and never overlap" {
+    assert aw.ZONES.len() == 6 && aw.ZONES[aw.VAULT].instanced && aw.ZONES[aw.CRYPT].id == "sundered_crypt"
+    for i in 0..aw.ZONES.len() {
+        let z = aw.V2.new(aw.ZONES[i].x, aw.ZONES[i].y)
+        assert aw.zone_at(z) == .Some(i)
+        for j in (i + 1)..aw.ZONES.len() { assert aw.ZONES[i].x1 < aw.ZONES[j].x0 }
+        for level in [1i64, 8, 12] { assert aw.next_zone(i, level) != aw.VAULT }
+    }
+    assert aw.zone_at(aw.V2.new(1000.0, 0.0)) is .None
+    assert aw.next_zone(2, 4) == 3 && aw.next_zone(3, 6) == 0 && aw.next_zone(3, 7) == 4 && aw.next_zone(4, 10) == 0
+    assert aw.next_zone(1, 1) == 0
+}
+
+test "every table reference resolves" {
+    for i in 0..aw.ENEMIES.len() {
+        if aw.ENEMIES[i].drop != "" { assert aw.item_index(aw.ENEMIES[i].drop) < aw.ITEMS.len() }
+    }
+    for i in 0..aw.QUESTS.len() {
+        if aw.QUESTS[i].reward != "" { assert aw.item_index(aw.QUESTS[i].reward) < aw.ITEMS.len() }
+        let known = false
+        for e in 0..aw.ENEMIES.len() { known = known || aw.ENEMIES[e].name == aw.QUESTS[i].target }
+        assert known
+        if aw.QUESTS[i].after != "" {
+            for id in aw.QUESTS[i].after.split(" ") {
+                let earlier = false
+                for q in 0..i { earlier = earlier || aw.QUESTS[q].id == id }
+                assert earlier
+            }
+        }
+    }
+}
+
+test "spectator effects" {
+    assert near(aw.number_scale(10, false, false), 1.0) && near(aw.number_scale(50, true, true), 2.1)
+    assert near(aw.shake_strength(5, false, false, false, 100), 0.0)
+    assert near(aw.shake_strength(5, true, false, false, 100), 0.35)
+    assert near(aw.shake_strength(20, false, true, false, 100), 0.6)
+    assert near(aw.boss_focus(100.0), 0.5) && near(aw.boss_focus(400.0), 0.3) && near(aw.boss_focus(0.0), 0.5)
+    assert aw.clock(65000.0) == "1:05" && aw.clock(-5.0) == "0:00" && aw.clock(3725000.0) == "62:05"
+}

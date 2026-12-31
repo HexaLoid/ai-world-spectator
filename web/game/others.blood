@@ -1,0 +1,444 @@
+/// Everyone else: the simulated adventurers, the enemies and their loot, and the Hollowed Vault.
+namespace aw
+
+pub const ALLY_SPEED: f64 = 75.0
+pub const ALLY_AGGRO: f64 = 150.0
+pub const ENEMY_REACH: f64 = 24.0
+
+// Adventurers
+
+pub fn World.ally_step(mut w: World, i: u64, dt: f64) {
+    if w.allies[i].dead {
+        if w.now >= w.allies[i].respawn_at { w.ally_respawn(i) }
+        return
+    }
+    w.allies[i].t += dt * 1000.0
+    let grouped = w.allies[i].grouped
+    let at = w.allies[i].pos
+    let nearest = w.nearest_enemy(at, false)
+    // A party member fights what the hero fights.
+    let foe = nearest
+    if grouped {
+        let shared = w.enemy_of(w.hero.target)
+        if shared is .Some(_) { foe = shared }
+    }
+    let s = Situation { hp: w.allies[i].hp.to_f64() / w.allies[i].max_hp.to_f64() }
+    if foe is .Some(e) {
+        let d = w.enemies[e].pos.dist(at)
+        s.in_reach = d <= REACH
+        s.in_aggro = d <= ALLY_AGGRO
+    }
+    let act = IDLE
+    let way = V2.new(0.0, 0.0)
+    let toward = V2.new(0.0, 0.0)
+    match decide(s) {
+        .Flee => {
+            if nearest is .Some(e) { way = at.minus(w.enemies[e].pos) }
+            act = RUN
+        }
+        .Rest => {
+            w.allies[i].regen += 2.5 * dt
+            while w.allies[i].regen >= 1.0 && w.allies[i].hp < w.allies[i].max_hp {
+                w.allies[i].hp += 1
+                w.allies[i].regen -= 1.0
+            }
+        }
+        .Combat => {
+            if foe is .Some(e) {
+                toward = w.enemies[e].pos.minus(at)
+                w.ally_attack(i, e)
+            }
+        }
+        .Chase => {
+            if foe is .Some(e) { way = w.enemies[e].pos.minus(at) }
+            act = RUN
+        }
+        _ => {
+            if grouped {
+                let gap = w.hero.pos.minus(at)
+                if gap.len() > 45.0 {
+                    way = gap
+                    act = if gap.len() > 150.0 { RUN } else { WALK }
+                }
+            } else {
+                if at.dist(w.allies[i].goal) < 8.0 { w.allies[i].goal = w.stroll(at, ALLIES[i].zone) }
+                way = w.allies[i].goal.minus(at)
+                act = WALK
+            }
+        }
+    }
+    w.allies[i].vel = way.unit().times(ALLY_SPEED)
+    let moved = at.plus(w.allies[i].vel.times(dt))
+    let z = ALLIES[i].zone
+    w.allies[i].pos = if grouped {
+        moved.clamp(ZONES[0].x0, ZONES[0].y0, world_x_max(w.run.active), ZONES[0].y1)
+    } else {
+        moved.clamp(ZONES[z].x0, ZONES[z].y0, ZONES[z].x1, ZONES[z].y1)
+    }
+    w.allies[i].face = face_of(if toward.len() > 0.0 { toward } else { w.allies[i].vel })
+    w.allies[i].act = if w.allies[i].t < w.allies[i].swing_until { SWING } else { act }
+    if grouped && JOBS[ALLIES[i].job].role == "healer" && w.allies[i].t >= w.allies[i].next_heal {
+        if w.mend(0.5, 0.15) is .Some(who) {
+            w.allies[i].next_heal = w.allies[i].t + 12000.0
+            let name = ALLIES[i].name.clone()
+            let patient = match who {
+                .Ally(k) => ALLIES[k].name.clone(),
+                _ => "the leader",
+            }
+            w.log("[Ally] $name heals $patient")
+        }
+    }
+}
+
+priv fn World.ally_attack(mut w: World, i: u64, e: u64) {
+    if w.allies[i].t - w.allies[i].last_attack < 1000.0 { return }
+    w.allies[i].last_attack = w.allies[i].t
+    w.allies[i].swing_until = w.allies[i].t + SWING_MS
+    let amount = between(mut w.rng, w.allies[i].damage_min, w.allies[i].damage_max)
+    w.hit_enemy(e, amount, .Ally(i), false)
+}
+
+pub fn World.hit_ally(mut w: World, i: u64, amount: i64, from: V2) {
+    if w.allies[i].dead { return }
+    w.allies[i].hp = max_i(0, w.allies[i].hp - amount)
+    let at = w.allies[i].pos
+    w.struck("a$i", at, at.minus(from), amount, false, false, false, w.allies[i].max_hp)
+    if w.allies[i].hp > 0 { return }
+    w.allies[i].dead = true
+    w.allies[i].respawn_at = w.now + 3000.0
+    w.chat("ally_died", Words { ally: .Some(i) })
+    let name = ALLIES[i].name.clone()
+    w.log("[Ally] $name has fallen - respawning")
+}
+
+/// Party members return at the hero's side; the others where they live.
+priv fn World.ally_respawn(mut w: World, i: u64) {
+    let at = if w.allies[i].grouped { w.hero.pos } else { V2.new(ALLIES[i].x, ALLIES[i].y) }
+    w.allies[i].dead = false
+    w.allies[i].hp = w.allies[i].max_hp
+    w.allies[i].pos = at
+    w.allies[i].goal = at
+}
+
+priv fn World.ally_grow(mut w: World, i: u64, levels: i64) {
+    w.allies[i].level += levels
+    w.allies[i].max_hp += levels * HP_PER_LEVEL
+    w.allies[i].hp = min_i(w.allies[i].max_hp, w.allies[i].hp + levels * HP_PER_LEVEL)
+    w.allies[i].damage_min += levels * DAMAGE_PER_LEVEL
+    w.allies[i].damage_max += levels * DAMAGE_PER_LEVEL
+}
+
+priv fn World.ally_kill(mut w: World, i: u64, def: u64) {
+    let name = ALLIES[i].name.clone()
+    let foe = ENEMIES[def].name.clone()
+    w.log("[Ally] $name defeats $foe!")
+    let r = apply_xp(w.allies[i].level, w.allies[i].xp, ENEMIES[def].xp_reward)
+    w.allies[i].xp = r.xp
+    if r.gained > 0 {
+        w.ally_grow(i, r.gained)
+        let level = r.level
+        w.log("[Ally] $name levels up to $level!")
+        w.chat("ally_level_up", Words { ally: .Some(i), level: "$level" })
+    }
+}
+
+// Enemies
+
+pub fn World.add_enemy(mut w: World, def: u64, at: V2, home: Option<u64>, dungeon: bool, final_boss: bool) {
+    let uid = w.next_uid()
+    w.enemies.push(Enemy {
+        uid, def, pos: at, vel: V2.new(0.0, 0.0), home, hp: ENEMIES[def].max_hp, act: IDLE, face: 2
+        t: 0.0, last_attack: 0.0, swing_until: 0.0, gone: false, hit_by: .Nobody
+        bleed_min: 0, bleed_max: 0, bleed_left: 0, bleed_every: 0.0, bleed_next: 0.0, bleed_by: .Nobody
+        dungeon, final_boss, next_heavy: HEAVY_INTERVAL_MS, windup_until: -1.0, summoned: false
+    })
+}
+
+pub fn World.spawn(mut w: World, i: u64) {
+    w.spawn_at[i] = NEVER
+    w.add_enemy(SPAWNS[i].enemy, V2.new(SPAWNS[i].x, SPAWNS[i].y), .Some(i), SPAWNS[i].dungeon, SPAWNS[i].final_boss)
+}
+
+/// Who an enemy goes for within `range`: the nearest adventurer, or in the dungeon a tank first.
+priv fn World.prey(w: World, from: V2, dungeon: bool, aggro: f64, range: f64) -> Who {
+    let who: Vec<Who> = []
+    let around: Vec<Threat> = []
+    if !w.hero.dead {
+        who.push(.Hero)
+        around.push(Threat { dist: w.hero.pos.dist(from), tank: dungeon && JOBS[w.hero.job].role == "tank" })
+    }
+    for i in 0..w.allies.len() {
+        if !w.allies[i].dead {
+            who.push(.Ally(i))
+            around.push(Threat { dist: w.allies[i].pos.dist(from), tank: dungeon && JOBS[ALLIES[i].job].role == "tank" })
+        }
+    }
+    let .Some(k) = pick_target(around, aggro) else { return .Nobody }
+    if around[k].dist > range { .Nobody } else { who[k] }
+}
+
+priv fn World.place_of(w: World, who: Who) -> V2 {
+    match who {
+        .Ally(i) => w.allies[i].pos,
+        _ => w.hero.pos,
+    }
+}
+
+priv fn World.enemy_hits(mut w: World, e: u64, who: Who, amount: i64) {
+    match who {
+        .Hero => w.hit_hero(amount, e),
+        .Ally(i) => w.hit_ally(i, amount, w.enemies[e].pos),
+        .Nobody => {}
+    }
+}
+
+pub fn World.enemy_step(mut w: World, e: u64, dt: f64) {
+    if w.enemies[e].gone { return }
+    w.enemies[e].t += dt * 1000.0
+    let t = w.enemies[e].t
+    if w.enemies[e].bleed_left > 0 && t >= w.enemies[e].bleed_next {
+        w.enemies[e].bleed_left -= 1
+        w.enemies[e].bleed_next = t + w.enemies[e].bleed_every
+        let amount = between(mut w.rng, w.enemies[e].bleed_min, w.enemies[e].bleed_max)
+        w.hit_enemy(e, amount, w.enemies[e].bleed_by, false)
+        if w.enemies[e].gone { return }
+    }
+    let def = w.enemies[e].def
+    let at = w.enemies[e].pos
+    let speed = ENEMIES[def].move_speed
+    let aggro = ENEMIES[def].aggro_range
+    let who = w.prey(at, w.run.active && w.enemies[e].dungeon, aggro, aggro)
+    let vel = V2.new(0.0, 0.0)
+    let toward = V2.new(0.0, 0.0)
+    if who == .Nobody {
+        // Walks home once nobody is near, or a chase could leave it out of everyone's reach.
+        if w.enemies[e].home is .Some(h) {
+            let back = V2.new(SPAWNS[h].x, SPAWNS[h].y).minus(at)
+            if back.len() > 24.0 { vel = back.unit().times(speed) }
+        }
+    } else {
+        let gap = w.place_of(who).minus(at)
+        if gap.len() <= ENEMY_REACH {
+            toward = gap
+            if t - w.enemies[e].last_attack >= 1200.0 {
+                w.enemies[e].last_attack = t
+                w.enemies[e].swing_until = t + SWING_MS
+                let amount = between(mut w.rng, ENEMIES[def].attack_min, ENEMIES[def].attack_max)
+                w.enemy_hits(e, who, amount)
+            }
+        } else {
+            vel = gap.unit().times(speed)
+        }
+    }
+    w.enemies[e].vel = vel
+    w.enemies[e].pos = at.plus(vel.times(dt))
+    w.enemies[e].face = face_of(if toward.len() > 0.0 { toward } else { vel })
+    w.enemies[e].act = if t < w.enemies[e].swing_until { SWING } else if vel.len() < 1.0 { IDLE } else { WALK }
+    if ENEMIES[def].mechanics { w.king_step(e) }
+}
+
+/// The Hollow King: a telegraphed heavy strike every 9 seconds, and two wraiths at half health.
+priv fn World.king_step(mut w: World, e: u64) {
+    let t = w.enemies[e].t
+    let at = w.enemies[e].pos
+    let def = w.enemies[e].def
+    if w.enemies[e].windup_until >= 0.0 {
+        if t >= w.enemies[e].windup_until {
+            w.enemies[e].windup_until = -1.0
+            w.enemies[e].next_heavy = t + HEAVY_INTERVAL_MS
+            w.enemy_hits(e, w.prey(at, true, 320.0, 320.0), heavy_damage(ENEMIES[def].attack_max))
+        }
+    } else if t >= w.enemies[e].next_heavy && w.prey(at, true, 320.0, 320.0) != .Nobody {
+        w.enemies[e].windup_until = t + HEAVY_WINDUP_MS
+        let name = std.text.upper(ENEMIES[def].name)
+        w.banner("$name WINDS UP!", "warning")
+    }
+    if add_phase_due(w.enemies[e].hp, ENEMIES[def].max_hp, w.enemies[e].summoned) {
+        w.enemies[e].summoned = true
+        for i in 0..ENEMIES.len() {
+            if ENEMIES[i].id == "vault_wraith" {
+                w.add_enemy(i, at.plus(V2.new(60.0, 50.0)), .None, true, false)
+                w.add_enemy(i, at.plus(V2.new(-60.0, 50.0)), .None, true, false)
+            }
+        }
+    }
+}
+
+pub fn World.hit_enemy(mut w: World, e: u64, amount: i64, by: Who, crit: bool) {
+    if w.enemies[e].gone { return }
+    if by != .Nobody { w.enemies[e].hit_by = by }
+    let hp = w.enemies[e].hp
+    if by == .Hero { w.hero.dealt += min_i(amount, hp) }
+    w.enemies[e].hp = max_i(0, hp - amount)
+    let def = w.enemies[e].def
+    let uid = w.enemies[e].uid
+    let at = w.enemies[e].pos
+    w.struck("e$uid", at, at.minus(w.hero.pos), amount, crit, false, is_boss(def), ENEMIES[def].max_hp)
+    if w.enemies[e].hp <= 0 { w.enemy_die(e) }
+}
+
+priv fn World.enemy_die(mut w: World, e: u64) {
+    w.enemies[e].gone = true
+    let def = w.enemies[e].def
+    let uid = w.enemies[e].uid
+    let at = w.enemies[e].pos
+    let name = ENEMIES[def].name.clone()
+    w.events.push("[\"die\",$uid]")
+    if w.enemies[e].final_boss { w.clear_run() }
+    if is_boss(def) {
+        if !w.hero.dead && w.hero.pos.dist(at) < 500.0 { w.boss_beat(.Victory, name) }
+        w.chat("elite_kill", Words { enemy: name.clone() })
+    }
+    match w.enemies[e].hit_by {
+        .Hero => w.hero_kill(def),
+        .Ally(i) => w.ally_kill(i, def),
+        .Nobody => {}
+    }
+    w.drop_loot(def, at, w.enemies[e].dungeon)
+    if w.enemies[e].home is .Some(h) {
+        if !SPAWNS[h].dungeon { w.spawn_at[h] = w.now + SPAWNS[h].respawn_s * 1000.0 }
+    }
+}
+
+priv fn World.scatter(mut w: World, at: V2, r: f64) -> V2 { at.plus(V2.new(w.rng.range_f64(0.0 - r, r), w.rng.range_f64(0.0 - r, r))) }
+
+priv fn World.lay(mut w: World, item: u64, gold: i64, pos: V2) {
+    let uid = w.next_uid()
+    w.drops.push(Drop { uid, item, gold, pos, expires: w.now + 30000.0, gone: false })
+}
+
+priv fn World.drop_loot(mut w: World, def: u64, at: V2, dungeon: bool) {
+    let level = ENEMIES[def].loot_level
+    let gold = between(mut w.rng, ENEMIES[def].gold_min, ENEMIES[def].gold_max)
+    if is_boss(def) {
+        let own = item_index(ENEMIES[def].drop)
+        w.lay(own, 0, at)
+        let bonus = roll_boss_bonus(mut w.rng, level, own, dungeon)
+        if bonus != NO_ITEM {
+            let spot = w.scatter(at, 16.0)
+            w.lay(bonus, 0, spot)
+        }
+        gold *= 5
+    } else {
+        let item = roll_drop(mut w.rng, level)
+        w.lay(item, 0, at)
+    }
+    let spot = w.scatter(at, 12.0)
+    w.lay(NO_ITEM, gold, spot)
+}
+
+// The Hollowed Vault
+
+/// Fills the party to five, syncs its level to the hero's and moves everyone inside.
+pub fn World.start_run(mut w: World) {
+    let roles: Vec<str> = []
+    for i in w.hero.party { roles.push(JOBS[ALLIES[i].job].role.clone()) }
+    let pool: Vec<u64> = []
+    let pool_roles: Vec<str> = []
+    for i in 0..w.allies.len() {
+        if !w.allies[i].grouped && !w.allies[i].dead {
+            pool.push(i)
+            pool_roles.push(JOBS[ALLIES[i].job].role.clone())
+        }
+    }
+    w.run.pulled = []
+    for k in missing_members(JOBS[w.hero.job].role, roles, pool_roles, 5) {
+        let i = pool[k]
+        w.allies[i].grouped = true
+        w.hero.party.push(i)
+        w.run.pulled.push(i)
+        let name = ALLIES[i].name.clone()
+        w.log("$name answers the call")
+    }
+    let entrance = V2.new(ZONES[VAULT].x - 700.0, ZONES[VAULT].y)
+    let goal = min_i(MAX_LEVEL, w.hero.level - 1)
+    for slot in 0..w.hero.party.len() {
+        let i = w.hero.party[slot]
+        let behind = goal - w.allies[i].level
+        if behind > 0 {
+            w.ally_grow(i, behind)
+            w.allies[i].xp = max_i(w.allies[i].xp, starting_xp(goal))
+        }
+        if !w.allies[i].dead { w.allies[i].pos = entrance.plus(V2.new(-30.0, -60.0 + 30.0 * slot.to_f64())) }
+    }
+    for i in 0..SPAWNS.len() {
+        if SPAWNS[i].dungeon { w.spawn(i) }
+    }
+    w.hero.pos = entrance
+    w.hero.goal = entrance
+    w.hero.heading = .None
+    w.run.active = true
+    w.run.time_s = 0.0
+    w.run.clear_in = -1.0
+    w.log("The party enters the Hollowed Vault")
+    w.banner("ENTERING THE HOLLOWED VAULT", "dungeon")
+    w.note("dungeon", "Entered the Hollowed Vault")
+    let _ = w.tell("dungeon_enter", Words {})
+}
+
+priv fn World.clear_run(mut w: World) {
+    if !w.run.active || w.run.clear_in >= 0.0 { return }
+    w.run.clear_in = 6.0
+    w.gain_xp(600)
+    w.gain_gold(150)
+    w.log("The Hollow King falls: dungeon cleared!")
+    for e in 0..w.enemies.len() {
+        if w.enemies[e].dungeon { w.enemies[e].gone = true }
+    }
+}
+
+pub fn World.run_step(mut w: World, dt: f64) {
+    if !w.run.active { return }
+    w.run.time_s += dt
+    if w.run.clear_in >= 0.0 {
+        // Once the King is down the run counts as cleared, whatever happens next.
+        w.run.clear_in = std.f64.max(0.0, w.run.clear_in - dt)
+        if w.run.clear_in <= 0.0 { w.end_run("cleared") }
+    } else if w.hero.dead {
+        w.end_run("failed")
+    } else if w.run.time_s >= 720.0 {
+        w.end_run("timeout")
+    }
+}
+
+priv fn World.end_run(mut w: World, result: str) {
+    w.run.active = false
+    for e in 0..w.enemies.len() {
+        if w.enemies[e].dungeon { w.enemies[e].gone = true }
+    }
+    let home = V2.new(VAULT_GATE.x, VAULT_GATE.y + 60.0)
+    // Loot nobody picked up waits at the gate.
+    for i in 0..w.drops.len() {
+        if w.drops[i].pos.x > 11000.0 { w.drops[i].pos = w.scatter(home, 24.0) }
+    }
+    if !w.hero.dead {
+        w.hero.pos = home
+        w.hero.goal = home
+    }
+    w.hero.gate_ready_at = w.hero.t + 900000.0
+    let stay: Vec<u64> = []
+    for i in w.hero.party.clone() {
+        if w.run.pulled.contains(i) {
+            w.allies[i].grouped = false
+            w.allies[i].pos = V2.new(ALLIES[i].x, ALLIES[i].y)
+            w.allies[i].goal = w.allies[i].pos
+        } else {
+            if !w.allies[i].dead { w.allies[i].pos = home.plus(V2.new(-30.0, -30.0 + 30.0 * stay.len().to_f64())) }
+            stay.push(i)
+        }
+    }
+    w.hero.party = stay
+    w.run.pulled = []
+    if result == "cleared" {
+        w.run.cleared += 1
+        w.banner("DUNGEON CLEARED", "victory")
+        w.note("dungeon", "Cleared the Hollowed Vault")
+        let _ = w.tell("dungeon_clear", Words {})
+    } else {
+        w.run.failed += 1
+        w.log("The dungeon run ended ($result)")
+        w.banner("DUNGEON FAILED", "defeated")
+        w.note("dungeon", "Fell in the Hollowed Vault")
+        let _ = w.tell("dungeon_fail", Words {})
+    }
+}

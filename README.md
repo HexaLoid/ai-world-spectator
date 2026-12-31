@@ -84,6 +84,11 @@ The first time the project opens, Godot imports the art assets, which takes a fe
 seconds. If sprites or icons look missing on first launch, close and reopen the
 project once so the import finishes.
 
+### In the browser
+
+The same game also runs as a web page, with its rules written in Blood and compiled to
+WebAssembly. See [web/README.md](web/README.md).
+
 ## Controls
 
 You can't control the character, but you can control how you watch:
