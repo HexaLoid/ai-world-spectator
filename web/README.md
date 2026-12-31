@@ -11,6 +11,9 @@ The same game as the Godot project, with its rules and simulation written in
 - `tools/`: `build.sh` rebuilds everything, `gen_tables.py` turns the Godot tables and scenes into
   `tables.blood` and `data.json`, `simulate.mjs` plays unattended and prints balance figures.
 
+Every change to `site/` on `main` is published to https://hexaloid.github.io/ai-world-spectator/ by
+`.github/workflows/pages.yml`.
+
 Play it locally:
 
     python3 -m http.server 8000 --directory web/site
